@@ -53,7 +53,7 @@ describe("OpenCode configuration", () => {
     const prompt = createOpenCodeConfig(broker).agents.studio.prompt;
 
     // Includes the Models folder rule and the skill list, both spelled out.
-    expect(prompt.trim().split(/\s+/).length).toBeLessThanOrEqual(450);
+    expect(prompt.trim().split(/\s+/).length).toBeLessThanOrEqual(500);
     for (const section of [
       "## Environment",
       "## Skills",
@@ -67,6 +67,7 @@ describe("OpenCode configuration", () => {
       "roblox-game-development",
       "roblox-world-boundaries",
       "animate-roblox-characters",
+      "geometry-z-fighting-fixer",
     ]) {
       expect(prompt).toContain(skill);
     }

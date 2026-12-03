@@ -206,6 +206,7 @@ describe("global engine instructions", () => {
       "roblox-game-development",
       "roblox-world-boundaries",
       "animate-roblox-characters",
+      "geometry-z-fighting-fixer",
     ]) {
       expect(once).toContain(skill);
     }

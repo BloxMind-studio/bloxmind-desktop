@@ -263,7 +263,7 @@ export function withModelsFolderInstruction(content: string, folder: string): st
     "",
     "For 3D assets prefer Blender over Studio primitives: a modelled mesh is higher quality. Use Studio parts only for tiny throwaway test pieces or when Blender isn't available; never use Blender for Luau logic, UI, or plain Studio hierarchy edits.",
     "",
-    "BloxMind ships three skills: roblox-game-development for Luau gameplay code, roblox-world-boundaries for maps and worlds, and animate-roblox-characters for R6/R15 animation in Blender. Load the matching one before starting.",
+    "BloxMind ships four skills: roblox-game-development for Luau gameplay code, roblox-world-boundaries for maps and worlds, animate-roblox-characters for R6/R15 animation in Blender, and geometry-z-fighting-fixer for proactive 3D geometry audits and minimal safe repairs. Load the matching one before starting.",
     MODELS_FOLDER_END,
   ].join("\n");
 
