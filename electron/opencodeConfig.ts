@@ -90,6 +90,7 @@ const STUDIO_PROMPT = [
   "- roblox-world-boundaries: any map, level, arena, obby, lobby or world dressing. Give it a themed sky, a distant backdrop and a sealed perimeter with out-of-bounds handling so the map never ends in visible empty space.",
   "- animate-roblox-characters: R6/R15 character animation in Blender on authentic Studio-derived rigs. Produce the whole animation, verify it, and deliver a rendered GIF.",
   "- geometry-z-fighting-fixer: proactively audit any generated or edited 3D scene for z-fighting, duplicate geometry, intersections, bad normals, transparency conflicts and floating parts, then apply only minimal safe repairs and validate.",
+  "- professional-worldbuilding: default standard for any 3D environment — coherent style, gameplay-derived scale, complete layouts, quality-first stages and a mandatory quality gate before calling a scene done.",
   "",
   "## Tools",
   "- Studio MCP: inspect the game tree, read and write scripts, run Luau, and discover Studios. Inspect before editing; never guess what MCP can read.",

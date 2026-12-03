@@ -14,7 +14,7 @@ Load it **before** generating or changing any 3D environment, not only after the
 - before reporting a 3D task complete
 - whenever the user mentions flicker, z-fighting, doubled surfaces, strange shading, transparent layers or floating parts
 
-It works alongside the other 3D skills: keep `roblox-world-boundaries` for the world's sky/backdrop/perimeter, `animate-roblox-characters` for rigs, and this one for the geometry correctness underneath them.
+It works alongside the other 3D skills: keep `professional-worldbuilding` for planning and the final quality decision, `roblox-world-boundaries` for the world's sky/backdrop/perimeter, `animate-roblox-characters` for rigs, and this one for the geometry correctness underneath them. Fixing geometry never reduces the scale or completeness that worldbuilding requires.
 
 ## Non-negotiables
 
