@@ -122,6 +122,7 @@ import { qk } from "@/lib/queryKeys";
 import { playResponseReady } from "@/lib/soundEffects";
 import type { MessagesCache } from "@/lib/sseDispatch";
 import { baseToolName } from "@/lib/toolName";
+import { originalUserPrompt } from "@/lib/userPromptText";
 import { useActiveSession } from "@/providers/ActiveSessionProvider";
 import { usePreferences } from "@/providers/PreferencesProvider";
 import type { Checkpoint } from "@/types/checkpoints";
@@ -1729,20 +1730,36 @@ const QuestionPrompt = memo(function QuestionPrompt({
 // ── User message parts ──────────────────────────────────────────────────
 
 /** A user's prompt is authored text, not a flat string: keep its headings, lists and paragraphs. */
-const UserMessageText = memo(function UserMessageText({ text }: { text: string }) {
+const UserMessageText = memo(function UserMessageText({
+  sessionID,
+  messageID,
+  text,
+}: {
+  sessionID: string | null | undefined;
+  messageID?: string;
+  text: string;
+}) {
   return (
     <Markdown
       remarkPlugins={REMARK_PLUGINS}
       components={markdownComponents}
       urlTransform={keepFileLinks}
     >
-      {text}
+      {originalUserPrompt(sessionID, text, messageID)}
     </Markdown>
   );
 });
 
 const UserPartsView = memo(
-  function UserPartsView({ parts }: { parts: Part[] }) {
+  function UserPartsView({
+    parts,
+    sessionID,
+    messageID,
+  }: {
+    parts: Part[];
+    sessionID: string | null | undefined;
+    messageID?: string;
+  }) {
     const { open } = useLightbox();
     const fileParts: Extract<Part, { type: "file" }>[] = [];
     const textParts: Extract<Part, { type: "text" }>[] = [];
@@ -1777,14 +1794,17 @@ const UserPartsView = memo(
         )}
         {textParts.map((p) => (
           <div key={p.id}>
-            <UserMessageText text={p.text} />
+            <UserMessageText sessionID={sessionID} messageID={messageID} text={p.text} />
           </div>
         ))}
         {parts.length === 0 && <span className="italic opacity-50">...</span>}
       </div>
     );
   },
-  (prev, next) => prev.parts === next.parts,
+  (prev, next) =>
+    prev.parts === next.parts &&
+    prev.sessionID === next.sessionID &&
+    prev.messageID === next.messageID,
 );
 
 // ── Restore checkpoint button ─────────────────────────────────────────────
@@ -2010,7 +2030,7 @@ const MessageBubble = memo(function MessageBubble({
         className={`max-w-[85%] ${isUser ? "rounded-2xl rounded-br-md bg-foreground px-3.5 py-2 text-background" : "w-full"}`}
       >
         {isUser ? (
-          <UserPartsView parts={msg.parts} />
+          <UserPartsView parts={msg.parts} sessionID={msg.info.sessionID} messageID={msg.info.id} />
         ) : (
           <div className="space-y-2">
             {isLastIndex &&

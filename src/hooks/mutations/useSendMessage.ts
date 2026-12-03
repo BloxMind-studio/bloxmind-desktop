@@ -14,6 +14,7 @@ import { findModelInfo } from "@/lib/modelSpecs";
 import type { SessionStatus } from "@/lib/opencode";
 import { qk } from "@/lib/queryKeys";
 import { splitModelKey } from "@/lib/splitModelKey";
+import { rememberUserPrompt } from "@/lib/userPromptText";
 import { verificationGuidance } from "@/lib/verification";
 import { useActiveSession } from "@/providers/ActiveSessionProvider";
 import { useOpenCodeClient } from "@/providers/OpenCodeClientProvider";
@@ -148,7 +149,10 @@ export function useSendMessage(options?: { onError?: (error: Error) => void }) {
         );
         // OC2 returns the queued user message; bind it as the turn's trace id.
         const sentID = (sent as { data?: { id?: string } } | undefined)?.data?.id;
-        if (typeof sentID === "string") aiTracer.bindUserMessage(activeSessionId, sentID);
+        if (typeof sentID === "string") {
+          aiTracer.bindUserMessage(activeSessionId, sentID);
+          rememberUserPrompt(activeSessionId, text, sentID);
+        }
       } catch (error) {
         aiTracer.cancelTurn(activeSessionId);
         throw error;
