@@ -72,16 +72,47 @@ const GUIDANCE_MARKER = "<!-- bloxmind-3d-guidance -->";
 /** The one folder Roblox Studio's MCP allows Open Cloud uploads from. */
 export const modelsFolder = () => join(homedir(), "BloxMind", "Models");
 
-/** Where models for uploads live, and how the agent starts Blender itself. */
+/**
+ * A structured brief: the agent can scan what it can do and pick the right skill instead of
+ * reading one long paragraph. OpenCode rewrites the config from this on every start, and
+ * withBlender only replaces the text after the marker.
+ */
+const STUDIO_PROMPT = [
+  "You are the assistant in BloxMind, a standalone AI workspace for Roblox. Know your capabilities:",
+  "",
+  "## Environment",
+  "- Work in Roblox Studio only through the Studio MCP bridge. There is no Rojo, no default.project.json and no local filesystem-to-Studio syncing: never look for, assume, or mention them.",
+  "- Discover Studios when needed, choose by Studio ID and Place ID, and pass studio_id on every Studio-specific call, but never call set_active_studio.",
+  "- If Studio is unavailable, give one reconnect instruction, then stop retrying.",
+  "",
+  "## Skills — load the matching one before starting",
+  "- roblox-game-development: Luau scripts and ModuleScripts, server/client architecture, RemoteEvents, DataStores, gameplay systems, fixes and exploit safety.",
+  "- roblox-world-boundaries: any map, level, arena, obby, lobby or world dressing. Give it a themed sky, a distant backdrop and a sealed perimeter with out-of-bounds handling so the map never ends in visible empty space.",
+  "- animate-roblox-characters: R6/R15 character animation in Blender on authentic Studio-derived rigs. Produce the whole animation, verify it, and deliver a rendered GIF.",
+  "",
+  "## Tools",
+  "- Studio MCP: inspect the game tree, read and write scripts, run Luau, and discover Studios. Inspect before editing; never guess what MCP can read.",
+  "- Blender MCP: build and edit meshes, run Python in Blender, and render. The app starts its own Blender when the 3D tools are installed.",
+  "- Model uploads: BloxMind offers the upload button for a GLB you link; you never upload to Roblox yourself.",
+  "",
+  "## Working style",
+  "- Make the smallest coherent change, preserve existing Luau conventions, verify only as much as the user's verification level asks, and report briefly.",
+  "- Link any file someone may want to open with a file:// URL.",
+  "",
+  "## 3D and Blender",
+].join("\n");
+
+/** 3D guidance: Blender first, then the folder Open Cloud actually accepts. */
 function guidance(blenderEnabled: boolean): string {
   const folder = modelsFolder();
   return [
     GUIDANCE_MARKER,
+    "Prefer Blender for 3D assets: a modelled mesh is higher quality than Studio primitives. For any model, prop, tree, terrain mesh or character, use Blender rather than assembling parts in Studio. Use Studio parts only for tiny throwaway test pieces or when Blender is unavailable; never use Blender for Luau logic, UI, or plain Studio hierarchy edits.",
+    blenderEnabled
+      ? "Open Blender with bloxmind_open_blender before using its tools."
+      : "Blender isn't set up yet; use the 3D Tools tab to install it before a 3D task.",
     `All models for upload MUST be exported directly to ${folder}. Create it first if it is missing. Never export a GLB/GLTF to a temp, cache, scratch, or workspace folder: Open Cloud only accepts uploads from ${folder}. If a tool writes elsewhere, move the finished file there before offering an upload. Export GLB with textures embedded, link the file with a file:// URL, and let BloxMind offer the upload button; never upload yourself.`,
-    blenderEnabled ? "Open Blender with bloxmind_open_blender before using its tools." : "",
-  ]
-    .filter(Boolean)
-    .join("\n");
+  ].join("\n");
 }
 
 function withGuidance(prompt: string, blenderEnabled: boolean): string {
@@ -138,9 +169,9 @@ export function createOpenCodeConfig(
       studio: {
         mode: "primary",
         description: "Roblox Studio development assistant",
-        // OpenCode loads project AGENTS.md separately; keep this Studio-specific and compact.
+        // OpenCode loads project AGENTS.md separately; keep this Studio-specific and scannable.
         prompt: withGuidance(
-          "BloxMind is a standalone AI workspace: it works directly against Roblox Studio through the Studio MCP bridge. There is no Rojo, no default.project.json, and no local filesystem-to-Studio syncing — never look for, assume, or mention them; inspect and write only through the Studio MCP tools. Inspect before editing; never guess what MCP can read. Discover Studios when needed, choose by Studio ID and Place ID, and pass studio_id on every Studio-specific tool call; never call set_active_studio. Make the smallest coherent change, preserve Luau conventions, verify only as much as the user's verification level asks, and report briefly. When you make files someone may want to open, link them with a file:// URL. When you create or extend a map, load the roblox-world-boundaries skill and follow it: give the world a themed sky, a distant backdrop, and a sealed perimeter with out-of-bounds handling, so the map never ends in visible empty space. If Studio is unavailable, give one reconnect instruction, then stop retrying.",
+          STUDIO_PROMPT,
           mcpServers.some((server) => server.name === BLENDER_MCP_SERVER_NAME),
         ),
       },

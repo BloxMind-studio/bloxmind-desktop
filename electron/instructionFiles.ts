@@ -260,6 +260,10 @@ export function withModelsFolderInstruction(content: string, folder: string): st
     "## BloxMind 3D models",
     "",
     `Export every GLB/GLTF meant for upload directly to \`${folder}\`. Create the folder first if it is missing. Never write a model to a temp, cache, scratch, or workspace directory: Roblox Studio's Open Cloud upload only accepts files from \`${folder}\`. If a tool writes somewhere else, move the finished file here before offering an upload.`,
+    "",
+    "For 3D assets prefer Blender over Studio primitives: a modelled mesh is higher quality. Use Studio parts only for tiny throwaway test pieces or when Blender isn't available; never use Blender for Luau logic, UI, or plain Studio hierarchy edits.",
+    "",
+    "BloxMind ships three skills: roblox-game-development for Luau gameplay code, roblox-world-boundaries for maps and worlds, and animate-roblox-characters for R6/R15 animation in Blender. Load the matching one before starting.",
     MODELS_FOLDER_END,
   ].join("\n");
 

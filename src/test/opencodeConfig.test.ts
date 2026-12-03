@@ -49,18 +49,42 @@ describe("OpenCode configuration", () => {
     expect(createOpenCodeConfig(broker).compaction).toEqual({ auto: true });
   });
 
-  it("keeps Studio instructions concise and action-oriented", () => {
+  it("organizes the brief around capabilities, skills and working rules", () => {
     const prompt = createOpenCodeConfig(broker).agents.studio.prompt;
 
-    // Includes the Models folder rule, which has to spell out the temp-folder trap.
-    expect(prompt.trim().split(/\s+/).length).toBeLessThanOrEqual(240);
+    // Includes the Models folder rule and the skill list, both spelled out.
+    expect(prompt.trim().split(/\s+/).length).toBeLessThanOrEqual(450);
+    for (const section of [
+      "## Environment",
+      "## Skills",
+      "## Tools",
+      "## Working style",
+      "## 3D and Blender",
+    ]) {
+      expect(prompt).toContain(section);
+    }
+    for (const skill of [
+      "roblox-game-development",
+      "roblox-world-boundaries",
+      "animate-roblox-characters",
+    ]) {
+      expect(prompt).toContain(skill);
+    }
     expect(prompt).toMatch(/inspect before editing/i);
     expect(prompt).toContain("smallest coherent change");
     expect(prompt).toContain("verification level");
     expect(prompt).toContain("stop retrying");
     expect(prompt).toContain("pass studio_id");
     expect(prompt).toContain("never call set_active_studio");
-    expect(prompt).toContain("stop");
+  });
+
+  it("makes Blender the default for 3D assets but not for code or UI", () => {
+    const prompt = createOpenCodeConfig(broker).agents.studio.prompt;
+
+    expect(prompt).toContain("Prefer Blender for 3D assets");
+    expect(prompt).toContain("higher quality than Studio primitives");
+    expect(prompt).toContain("never use Blender for Luau logic, UI");
+    expect(prompt).toContain("tiny throwaway test pieces");
   });
 
   it("requires maps to close their world instead of ending in empty space", () => {

@@ -201,6 +201,14 @@ describe("global engine instructions", () => {
     expect(once).toContain("My own rules");
     expect(once).toContain(folder);
     expect(once).toContain("Never write a model to a temp");
+    expect(once).toContain("prefer Blender over Studio primitives");
+    for (const skill of [
+      "roblox-game-development",
+      "roblox-world-boundaries",
+      "animate-roblox-characters",
+    ]) {
+      expect(once).toContain(skill);
+    }
 
     // Reapplying after the folder changes replaces just BloxMind's block.
     const again = withModelsFolderInstruction(`${once}\n\nMore of my rules`, "C:\\other\\Models");
