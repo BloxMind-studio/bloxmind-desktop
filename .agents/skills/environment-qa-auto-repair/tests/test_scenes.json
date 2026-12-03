@@ -1,0 +1,29 @@
+{
+  "ground_y": 0,
+  "scenes": {
+    "reversed_hospital_sign": [
+      { "name": "hospital", "kind": "building", "min": [0, 0, 0], "max": [10, 8, 10], "material": "brick", "front_normal": [0, 0, 1] },
+      { "name": "hospital_sign", "kind": "sign", "min": [3, 4, 10.01], "max": [7, 6, 10.02], "material": "metal", "front_normal": [0, 0, -1], "view_direction": [0, 0, 1], "text": "HOSPITAL" }
+    ],
+    "building_intersecting_road": [
+      { "name": "hospital", "kind": "building", "min": [10, 0, 10], "max": [20, 8, 20], "material": "brick" },
+      { "name": "main_street", "kind": "road", "min": [0, -0.1, 18], "max": [30, 0.5, 22], "material": "asphalt" }
+    ],
+    "door_embedded_in_wall": [
+      { "name": "shop", "kind": "building", "min": [0, 0, 0], "max": [10, 8, 10], "material": "brick" },
+      { "name": "front_door", "kind": "door", "min": [4, 0, 4], "max": [5, 3, 6], "material": "wood", "front_normal": [0, 0, 1], "view_direction": [0, 0, 1] }
+    ],
+    "two_nearly_coplanar_surfaces_different_materials": [
+      { "name": "road", "kind": "road", "min": [0, 0, 0], "max": [10, 0.001, 10], "material": "asphalt" },
+      { "name": "decal", "kind": "furniture", "min": [0, 0, 0], "max": [10, 0.001, 10], "material": "paint" }
+    ],
+    "floating_street_object": [
+      { "name": "road", "kind": "road", "min": [0, -0.1, 0], "max": [10, 0, 10], "material": "asphalt" },
+      { "name": "lamp", "kind": "street_furniture", "min": [5, 2, 5], "max": [5.3, 4, 5.3], "material": "metal" }
+    ],
+    "building_with_incorrectly_oriented_exterior_signage": [
+      { "name": "shop", "kind": "building", "min": [0, 0, 0], "max": [10, 8, 10], "material": "brick" },
+      { "name": "shop_sign", "kind": "sign", "min": [3, 4, 10.01], "max": [7, 6, 10.02], "material": "metal", "front_normal": [1, 0, 0], "view_direction": [0, 0, 1] }
+    ]
+  }
+}

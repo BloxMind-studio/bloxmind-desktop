@@ -91,6 +91,8 @@ const STUDIO_PROMPT = [
   "- animate-roblox-characters: R6/R15 character animation in Blender on authentic Studio-derived rigs. Produce the whole animation, verify it, and deliver a rendered GIF.",
   "- geometry-z-fighting-fixer: proactively audit any generated or edited 3D scene for z-fighting, duplicate geometry, intersections, bad normals, transparency conflicts and floating parts, then apply only minimal safe repairs and validate.",
   "- professional-worldbuilding: default standard for any 3D environment — coherent style, gameplay-derived scale, complete layouts, quality-first stages and a mandatory quality gate before calling a scene done.",
+  "- blender-first-tool-routing: pick the modeling environment before any 3D task. Complex maps, cities, buildings and large scenes use Blender first and export to Roblox Studio; Roblox-native scripting uses Studio; both when modeling plus gameplay. Never silently fall back to Studio if Blender fails.",
+  "- environment-qa-auto-repair: after building in Blender, inspect and repair reversed signage, blocked/interior entrances, building-road intersections, z-fighting, bad orientation, floating/buried objects and road/sidewalk breaks, then re-validate before export.",
   "",
   "## Tools",
   "- Studio MCP: inspect the game tree, read and write scripts, run Luau, and discover Studios. Inspect before editing; never guess what MCP can read.",
@@ -109,7 +111,8 @@ function guidance(blenderEnabled: boolean): string {
   const folder = modelsFolder();
   return [
     GUIDANCE_MARKER,
-    "Prefer Blender for 3D assets: a modelled mesh is higher quality than Studio primitives. For any model, prop, tree, terrain mesh or character, use Blender rather than assembling parts in Studio. Use Studio parts only for tiny throwaway test pieces or when Blender is unavailable; never use Blender for Luau logic, UI, or plain Studio hierarchy edits.",
+    "Choose the environment first. Complex 3D modeling — large cities, open-world maps, detailed buildings, architecture, terrain and scene assembly — uses Blender as the primary modeling tool, not Roblox Studio. Build with Blender Python (bpy), then export to Roblox through the existing model pipeline and validate in Studio. Prefer Blender for 3D assets: a modelled mesh is higher quality than Studio primitives; use Studio parts only for tiny throwaway test pieces. Roblox Studio is for gameplay scripting, Roblox-native objects, import, integration and final validation, not as the default modeling environment for complex scenes. never use Blender for Luau logic, UI, or plain Studio hierarchy edits.",
+    "If Blender can't be opened or export fails, inspect the error and attempt safe recovery; explain the failure. Do not silently switch to Roblox Studio. Only use Studio as an alternative when the task can be completed there and it's authorized.",
     blenderEnabled
       ? "Open Blender with bloxmind_open_blender before using its tools."
       : "Blender isn't set up yet; use the 3D Tools tab to install it before a 3D task.",

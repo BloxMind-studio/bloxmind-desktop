@@ -53,7 +53,7 @@ describe("OpenCode configuration", () => {
     const prompt = createOpenCodeConfig(broker).agents.studio.prompt;
 
     // Includes the Models folder rule and the skill list, both spelled out.
-    expect(prompt.trim().split(/\s+/).length).toBeLessThanOrEqual(560);
+    expect(prompt.trim().split(/\s+/).length).toBeLessThanOrEqual(720);
     for (const section of [
       "## Environment",
       "## Skills",

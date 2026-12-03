@@ -263,7 +263,8 @@ export function withModelsFolderInstruction(content: string, folder: string): st
     "",
     "For 3D assets prefer Blender over Studio primitives: a modelled mesh is higher quality. Use Studio parts only for tiny throwaway test pieces or when Blender isn't available; never use Blender for Luau logic, UI, or plain Studio hierarchy edits.",
     "",
-    "BloxMind ships five skills: roblox-game-development for Luau gameplay code, roblox-world-boundaries for maps and worlds, animate-roblox-characters for R6/R15 animation in Blender, geometry-z-fighting-fixer for proactive 3D geometry audits, and professional-worldbuilding for environment quality, scale and the mandatory quality gate. Load the matching one before starting.",
+    "BloxMind ships seven skills: roblox-game-development for Luau gameplay code, roblox-world-boundaries for maps and worlds, animate-roblox-characters for R6/R15 animation in Blender, geometry-z-fighting-fixer for proactive 3D geometry audits, professional-worldbuilding for environment quality, scale and the mandatory quality gate, blender-first-tool-routing for picking Blender vs Roblox Studio and Blender-first scene construction, and environment-qa-auto-repair for signage, entrance, intersection and placement QA with repair. Load the matching one before starting.",
+    "For complex 3D modeling — cities, open-world maps, detailed buildings, architecture, terrain — choose Blender first, not Roblox Studio: open it with bloxmind_open_blender, build with bpy, export to Roblox through the existing pipeline, and validate in Studio. Do not silently fall back to Roblox Studio if Blender fails.",
     MODELS_FOLDER_END,
   ].join("\n");
 
