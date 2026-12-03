@@ -108,7 +108,6 @@ import { useSessionAutoAllow } from "@/hooks/useSessionAutoAllow";
 import { useSessionError } from "@/hooks/useSessionError";
 import { isSessionWorking, useSessionStatus } from "@/hooks/useSessionStatuses";
 import { useTodos } from "@/hooks/useTodos";
-import { normalizeUserMessageText } from "@/lib/chatText";
 import { type ModelChoice, pickFreeModel } from "@/lib/modelChoice";
 import {
   freeLimitEndsAt,
@@ -1729,6 +1728,19 @@ const QuestionPrompt = memo(function QuestionPrompt({
 
 // ── User message parts ──────────────────────────────────────────────────
 
+/** A user's prompt is authored text, not a flat string: keep its headings, lists and paragraphs. */
+const UserMessageText = memo(function UserMessageText({ text }: { text: string }) {
+  return (
+    <Markdown
+      remarkPlugins={REMARK_PLUGINS}
+      components={markdownComponents}
+      urlTransform={keepFileLinks}
+    >
+      {text}
+    </Markdown>
+  );
+});
+
 const UserPartsView = memo(
   function UserPartsView({ parts }: { parts: Part[] }) {
     const { open } = useLightbox();
@@ -1744,7 +1756,7 @@ const UserPartsView = memo(
     // card far wider than its content and left a large empty area under the
     // last row of wrapped thumbnails.
     return (
-      <div className="select-text text-[13px] leading-[1.45]">
+      <div className="select-text text-[13px] leading-relaxed">
         {fileParts.length > 0 && (
           <div className="mb-1.5 flex max-w-[354px] flex-wrap gap-1.5">
             {fileParts.map((p, i) => (
@@ -1764,9 +1776,9 @@ const UserPartsView = memo(
           </div>
         )}
         {textParts.map((p) => (
-          <span key={p.id} className="whitespace-pre-wrap">
-            {normalizeUserMessageText(p.text)}
-          </span>
+          <div key={p.id}>
+            <UserMessageText text={p.text} />
+          </div>
         ))}
         {parts.length === 0 && <span className="italic opacity-50">...</span>}
       </div>

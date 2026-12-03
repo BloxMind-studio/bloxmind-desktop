@@ -835,6 +835,37 @@ describe("User journeys", () => {
     );
   });
 
+  it("renders a user prompt with its headings, lists and paragraphs intact", async () => {
+    const session = makeSession("s1", "Markdown Session");
+    const time = { created: Date.now(), updated: Date.now() };
+    const text = "# Project\n\nIntro paragraph.\n\n## Districts\n\n- Downtown\n- Beach\n";
+    const client = createClient({
+      get: vi.fn().mockResolvedValue({ data: session }),
+      messages: vi.fn().mockResolvedValue({
+        data: [
+          {
+            info: { id: "msg_u", sessionID: "s1", role: "user", time },
+            parts: [
+              { id: "part_u", messageID: "msg_u", sessionID: "s1", type: "text", text, time },
+            ],
+          },
+        ],
+      }),
+    });
+    const queryClient = createQueryClient();
+    seedReadyState(queryClient, { sessions: [session] });
+
+    render(<TestApp client={client} queryClient={queryClient} />);
+    await act(async () => {
+      fireEvent.click(await screen.findByText("Markdown Session"));
+    });
+
+    expect(await screen.findByRole("heading", { name: "Project", level: 1 })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Districts", level: 2 })).toBeVisible();
+    expect(screen.getByText("Downtown")).toBeVisible();
+    expect(screen.getByText("Intro paragraph.")).toBeVisible();
+  });
+
   it("trusts a chat for the session without saving engine approvals", async () => {
     const session = makeSession("session-auto-allow", "Trusted Session");
     const permRequest = {
