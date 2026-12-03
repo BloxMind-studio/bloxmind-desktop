@@ -108,6 +108,7 @@ import { useSessionAutoAllow } from "@/hooks/useSessionAutoAllow";
 import { useSessionError } from "@/hooks/useSessionError";
 import { isSessionWorking, useSessionStatus } from "@/hooks/useSessionStatuses";
 import { useTodos } from "@/hooks/useTodos";
+import { normalizeUserMessageText } from "@/lib/chatText";
 import { type ModelChoice, pickFreeModel } from "@/lib/modelChoice";
 import {
   freeLimitEndsAt,
@@ -1743,7 +1744,7 @@ const UserPartsView = memo(
     // card far wider than its content and left a large empty area under the
     // last row of wrapped thumbnails.
     return (
-      <div className="select-text text-[13px] leading-relaxed">
+      <div className="select-text text-[13px] leading-[1.45]">
         {fileParts.length > 0 && (
           <div className="mb-1.5 flex max-w-[354px] flex-wrap gap-1.5">
             {fileParts.map((p, i) => (
@@ -1764,7 +1765,7 @@ const UserPartsView = memo(
         )}
         {textParts.map((p) => (
           <span key={p.id} className="whitespace-pre-wrap">
-            {p.text}
+            {normalizeUserMessageText(p.text)}
           </span>
         ))}
         {parts.length === 0 && <span className="italic opacity-50">...</span>}
