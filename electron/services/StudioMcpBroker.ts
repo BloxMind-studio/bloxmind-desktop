@@ -5,6 +5,7 @@ import {
   type StudioMcpHelperProbe,
   type StudioMcpStartFailureReason,
   type StudioMcpStatus,
+  type RetryGuardOptions,
   type StudioMcpUpstream,
   type ToolCallOptions,
   SdkStudioMcpUpstream,
@@ -147,7 +148,11 @@ interface BrokerResource extends StudioMcpBrokerService {
 /** Starts the shared broker and adapts its Promise API to the app's Effect services. */
 export async function startStudioMcpBroker(
   upstream: StudioMcpUpstream,
-  options: { token?: string; openBlender?: () => Promise<void> } = {},
+  options: {
+    token?: string;
+    openBlender?: () => Promise<void>;
+    retryGuard?: RetryGuardOptions;
+  } = {},
 ): Promise<BrokerResource> {
   const resource: SharedBrokerResource = await startSharedBroker(upstream, options);
   return {

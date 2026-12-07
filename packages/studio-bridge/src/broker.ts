@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { access } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 
@@ -70,6 +70,22 @@ export interface ToolCallOptions {
 /** A Studio tool that never answers would otherwise hold a session open forever. */
 export const DEFAULT_TOOL_CALL_TIMEOUT_MS = 5 * 60_000;
 
+/**
+ * Identical read-only calls that keep failing are paused instead of retried forever.
+ * A caller looping on the same arguments (the same script_read, say) otherwise floods
+ * Studio and the log without ever making progress.
+ */
+export const IDENTICAL_FAILURE_LIMIT = 3;
+export const IDENTICAL_FAILURE_COOLDOWN_MS = 30_000;
+
+export interface RetryGuardOptions {
+  /** Consecutive identical failures before an identical read-only call is paused. */
+  maxIdenticalFailures?: number;
+  /** How long an identical call stays paused before one probe is allowed through again. */
+  cooldownMs?: number;
+  now?: () => number;
+}
+
 export interface StudioMcpUpstream {
   callTool(
     name: string,
@@ -122,6 +138,24 @@ async function exists(path: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+/** JSON with object keys sorted, so argument order does not defeat the retry guard. */
+function stableStringify(value: unknown): string {
+  if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null";
+  if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
+  const entries = Object.entries(value as Record<string, unknown>).sort(([a], [b]) =>
+    a.localeCompare(b),
+  );
+  return `{${entries.map(([key, entry]) => `${JSON.stringify(key)}:${stableStringify(entry)}`).join(",")}}`;
+}
+
+function errorTextOf(result: CallToolResult): string {
+  const text = result.content.find(
+    (part): part is Extract<(typeof result.content)[number], { type: "text" }> =>
+      part.type === "text",
+  )?.text;
+  return (text ?? "Studio returned an error").slice(0, 300);
 }
 
 function summarizeToolResult(name: string, result: CallToolResult): string {
@@ -395,6 +429,8 @@ export interface StartStudioMcpBrokerOptions {
    * is that nothing waits forever.
    */
   toolCallTimeoutMs?: number;
+  /** Pauses identical read-only calls after repeated failures. See {@link RetryGuardOptions}. */
+  retryGuard?: RetryGuardOptions;
 }
 
 export async function startStudioMcpBroker(
@@ -414,6 +450,94 @@ export async function startStudioMcpBroker(
   const inFlight = new Set<AbortController>();
   const toolCallTimeoutMs = options.toolCallTimeoutMs ?? DEFAULT_TOOL_CALL_TIMEOUT_MS;
   let closing = false;
+
+  // --- Identical-failure retry guard (read-only tools only) ---
+  const guardNow = options.retryGuard?.now ?? Date.now;
+  const guardLimit = options.retryGuard?.maxIdenticalFailures ?? IDENTICAL_FAILURE_LIMIT;
+  const guardCooldownMs = options.retryGuard?.cooldownMs ?? IDENTICAL_FAILURE_COOLDOWN_MS;
+  const failures = new Map<
+    string,
+    { count: number; lastAt: number; errorText: string; logged: boolean }
+  >();
+  let readOnlyTools: Set<string> | null = null;
+  upstream.onToolsChanged(() => {
+    readOnlyTools = null;
+  });
+
+  async function isReadOnlyTool(name: string): Promise<boolean> {
+    if (!readOnlyTools) {
+      try {
+        const listed = await upstream.listTools();
+        readOnlyTools = new Set(
+          listed.tools.filter((tool) => tool.annotations?.readOnlyHint === true).map((tool) => tool.name),
+        );
+      } catch {
+        return false;
+      }
+    }
+    return readOnlyTools.has(name);
+  }
+
+  function recordFailure(key: string, errorText: string): void {
+    const now = guardNow();
+    const previous = failures.get(key);
+    failures.set(key, {
+      count: (previous?.count ?? 0) + 1,
+      lastAt: now,
+      errorText,
+      logged: previous !== undefined && now - previous.lastAt < guardCooldownMs ? previous.logged : false,
+    });
+    // Bound the memory a long session can spend on failure bookkeeping.
+    while (failures.size > 500) {
+      const oldest = failures.keys().next().value;
+      if (oldest === undefined) break;
+      failures.delete(oldest);
+    }
+  }
+
+  async function callToolGuarded(
+    name: string,
+    args: Record<string, unknown>,
+    callOptions?: ToolCallOptions,
+  ): Promise<CallToolResult> {
+    const invoke = () =>
+      callOptions ? upstream.callTool(name, args, callOptions) : upstream.callTool(name, args);
+    if (!(await isReadOnlyTool(name))) return invoke();
+
+    const key = `${name}\n${createHash("sha1").update(stableStringify(args)).digest("base64")}`;
+    const entry = failures.get(key);
+    if (entry && entry.count >= guardLimit && guardNow() - entry.lastAt < guardCooldownMs) {
+      if (!entry.logged) {
+        process.stderr.write(
+          `[studio-mcp] pausing identical failing call ${name} after ${entry.count} failures\n`,
+        );
+        entry.logged = true;
+      }
+      return {
+        isError: true,
+        content: [
+          {
+            type: "text" as const,
+            text:
+              `BloxMind paused this identical call: ${name} already failed ${entry.count} times ` +
+              `with the same arguments. Last error: ${entry.errorText} ` +
+              `Change the arguments, fix the problem in Studio, or wait a few seconds and try again — ` +
+              `retrying the exact same call will keep failing.`,
+          },
+        ],
+      };
+    }
+
+    try {
+      const result = await invoke();
+      if (result.isError) recordFailure(key, errorTextOf(result));
+      else failures.delete(key);
+      return result;
+    } catch (cause) {
+      recordFailure(key, cause instanceof Error ? cause.message : String(cause));
+      throw cause;
+    }
+  }
 
   function makeSession() {
     const server = new Server(
@@ -458,7 +582,7 @@ export async function startStudioMcpBroker(
       }, toolCallTimeoutMs);
       inFlight.add(controller);
       try {
-        return await upstream.callTool(toolName, request.params.arguments ?? {}, {
+        return await callToolGuarded(toolName, request.params.arguments ?? {}, {
           signal: controller.signal,
         });
       } catch (cause) {
@@ -567,9 +691,7 @@ export async function startStudioMcpBroker(
     callTool: (name, args, callOptions) => {
       if (closing) return Promise.reject(new Error("The Studio MCP broker is closed"));
       // Forward the options only when there are any, so host calls keep their existing shape.
-      return callOptions
-        ? upstream.callTool(name, args, callOptions)
-        : upstream.callTool(name, args);
+      return callToolGuarded(name, args, callOptions);
     },
     listTools: async () => (await upstream.listTools()).tools,
     status: () => upstream.status?.() ?? { state: "connected" },
