@@ -562,6 +562,7 @@ describe("buildDependencyGraph", () => {
       name: "A",
       className: "Script",
       sourceLength: 100,
+      fingerprint: "",
       dependencies: [],
       dependentsCount: 0,
       dependencyDepth: 0,

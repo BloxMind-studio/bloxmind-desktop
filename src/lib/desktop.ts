@@ -18,7 +18,11 @@ import {
   ExplorerSyncResultSchema,
   type ExplorerTreeUpdate,
 } from "@/lib/explorer";
-import { type ProjectSkeleton, ProjectSkeletonSchema } from "@/lib/projectIndex";
+import {
+  type ProjectIndexPrevious,
+  type ProjectSkeleton,
+  ProjectSkeletonSchema,
+} from "@/lib/projectIndex";
 import {
   type CaptureContext,
   type Checkpoint,
@@ -106,6 +110,7 @@ interface DesktopEffects {
   readonly invokeProjectIndexProgram: (
     artifact: GeneratedProgramArtifact,
     studioId: string,
+    previous?: ProjectIndexPrevious | null,
   ) => Effect.Effect<ProjectSkeleton, DesktopError>;
   readonly getOpenCodeInfo: Effect.Effect<OpenCodeInfo, DesktopError>;
   readonly getOpenCodeInstallFolder: Effect.Effect<string | null, DesktopError>;
@@ -381,9 +386,9 @@ function makeBridgeEffects(api: DesktopApi): DesktopEffects {
     listExplorerProgramTools: invoke("Failed to list Explorer program tools", () =>
       api.listExplorerProgramTools(),
     ).pipe(decodeBridgeValue("Explorer program tools are invalid", Schema.Array(Schema.String))),
-    invokeProjectIndexProgram: (artifact, studioId) =>
+    invokeProjectIndexProgram: (artifact, studioId, previous) =>
       invoke("Failed to invoke project index program", () =>
-        api.invokeProjectIndexProgram(artifact, studioId),
+        api.invokeProjectIndexProgram(artifact, studioId, previous ?? null),
       ).pipe(decodeBridgeValue("Project index skeleton is invalid", ProjectSkeletonSchema)),
     relaunch: invoke("Failed to relaunch the app", () => api.relaunch()),
     notifyResponseReady: invoke("Failed to show notification", () => api.notifyResponseReady()),
@@ -490,8 +495,8 @@ export const desktop: DesktopApi = {
   invokeExplorerProgram: (artifact, studioId) =>
     runPromise(desktopEffects.invokeExplorerProgram(artifact, studioId)),
   listExplorerProgramTools: () => runPromise(desktopEffects.listExplorerProgramTools),
-  invokeProjectIndexProgram: (artifact, studioId) =>
-    runPromise(desktopEffects.invokeProjectIndexProgram(artifact, studioId)),
+  invokeProjectIndexProgram: (artifact, studioId, previous) =>
+    runPromise(desktopEffects.invokeProjectIndexProgram(artifact, studioId, previous)),
   relaunch: () => runPromise(desktopEffects.relaunch),
   notifyResponseReady: () => runPromise(desktopEffects.notifyResponseReady),
   showSystemNotification: (notification) =>

@@ -15,6 +15,14 @@ export const ProjectModuleSchema = Schema.Struct({
   name: Schema.String.pipe(Schema.minLength(1), Schema.maxLength(256)),
   className: Schema.String.pipe(Schema.minLength(1), Schema.maxLength(64)),
   sourceLength: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+
+  /**
+   * Fingerprint of the tree row Studio returned for this script. The next index run reuses this
+   * module's dependencies without re-reading its source when the fingerprint is unchanged.
+   * Empty when the source could not be read, so unreadable scripts are always retried.
+   */
+  fingerprint: Schema.optionalWith(Schema.String, { default: () => "" }),
+
   dependencies: Schema.Array(Schema.String.pipe(Schema.minLength(1), Schema.maxLength(1024))),
 
   /**
@@ -68,6 +76,39 @@ export const ProjectSkeletonSchema = Schema.Struct({
 });
 
 export type ProjectSkeleton = typeof ProjectSkeletonSchema.Type;
+
+/**
+ * What the renderer hands the next index run so it can reuse unchanged modules instead of
+ * re-reading every script. Only the fields the reuse decision needs.
+ */
+export const ProjectIndexPreviousSchema = Schema.Struct({
+  modules: Schema.Array(
+    Schema.Struct({
+      path: Schema.String,
+      name: Schema.String,
+      className: Schema.String,
+      sourceLength: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+      dependencies: Schema.Array(Schema.String),
+      fingerprint: Schema.optionalWith(Schema.String, { default: () => "" }),
+    }),
+  ),
+});
+
+export type ProjectIndexPrevious = typeof ProjectIndexPreviousSchema.Type;
+
+/** The previous skeleton, trimmed to what an incremental run needs to decide reuse. */
+export function toProjectIndexPrevious(skeleton: ProjectSkeleton): ProjectIndexPrevious {
+  return {
+    modules: skeleton.modules.map((mod) => ({
+      path: mod.path,
+      name: mod.name,
+      className: mod.className,
+      sourceLength: mod.sourceLength,
+      dependencies: [...mod.dependencies],
+      fingerprint: mod.fingerprint ?? "",
+    })),
+  };
+}
 
 // ── Contract & envelope schemas ──────────────────────────────────────────
 
@@ -290,7 +331,13 @@ function normaliseRequirePath(expression: string): string | null {
  * graph fields. The `dependentsCount` and `dependencyDepth` are derived
  * by the graph builder.
  */
-export type ProjectModuleInput = Omit<ProjectModule, "dependentsCount" | "dependencyDepth">;
+export type ProjectModuleInput = Omit<
+  ProjectModule,
+  "dependentsCount" | "dependencyDepth" | "fingerprint"
+> & {
+  /** Carried through when present; graph inputs built by hand may omit it. */
+  fingerprint?: string;
+};
 
 /**
  * Build a dependency graph from a list of modules.
@@ -446,6 +493,7 @@ export function buildDependencyGraph(modules: ProjectModuleInput[]): {
 
   const enrichedModules: ProjectModule[] = modules.map((mod) => ({
     ...mod,
+    fingerprint: mod.fingerprint ?? "",
     dependentsCount: dependents.get(mod.path)?.size ?? 0,
     dependencyDepth: computeDepth(mod.path),
   }));

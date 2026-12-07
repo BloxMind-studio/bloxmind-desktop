@@ -1,10 +1,14 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Schema } from "effect";
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useRef } from "react";
 
 import { BUILTIN_PROJECT_INDEX_PROGRAM } from "@/lib/builtinProjectPrograms";
 import { desktop } from "@/lib/desktop";
-import { type ProjectSkeleton, ProjectSkeletonSchema } from "@/lib/projectIndex";
+import {
+  type ProjectSkeleton,
+  ProjectSkeletonSchema,
+  toProjectIndexPrevious,
+} from "@/lib/projectIndex";
 import { qk } from "@/lib/queryKeys";
 import { useOpenCodeClient } from "@/providers/OpenCodeClientProvider";
 import { useStudioTargetOptional } from "@/providers/StudioTargetProvider";
@@ -27,9 +31,9 @@ function isStudioWaiting(error: unknown): boolean {
  * `GeneratedProgramRuntime` desktop bridge. The result is validated against
  * {@link ProjectSkeletonSchema} before being returned.
  *
- * The query is cached for 30 seconds (`staleTime`) and retries twice on
- * failure. Returns `null` when Studio isn't connected or the index hasn't
- * been built yet.
+ * Automatic refreshes are incremental: the previous skeleton is handed to the program, which
+ * re-reads only scripts whose tree row changed. The manual refresh forces a full re-read.
+ * Returns `null` when Studio isn't connected or the index hasn't been built yet.
  *
  * @returns The project skeleton, loading state, error message, and a refresh callback.
  */
@@ -53,6 +57,9 @@ export function useProjectIndex(): {
     () => (targetKey ? [...qk.projectIndex, targetKey] : qk.projectIndex),
     [targetKey],
   );
+  // The manual Index button forces a full re-read; automatic refreshes reuse the last skeleton
+  // and only re-read scripts whose tree row changed.
+  const forceFullRef = useRef(false);
 
   const { data, isLoading, isFetching, error } = useQuery<ProjectSkeleton | null>({
     queryKey: projectIndexKey,
@@ -65,7 +72,11 @@ export function useProjectIndex(): {
 
       // Step 2: Invoke the compiled program with the selected Studio target.
       // Studio's tools need the real studio_id; without it they fail.
-      const skeleton = await desktop.invokeProjectIndexProgram(program, targetKey);
+      // Hand over the last skeleton so unchanged scripts are not re-read on automatic refreshes.
+      const cached = queryClient.getQueryData<ProjectSkeleton>(projectIndexKey);
+      const previous = forceFullRef.current || !cached ? null : toProjectIndexPrevious(cached);
+      forceFullRef.current = false;
+      const skeleton = await desktop.invokeProjectIndexProgram(program, targetKey, previous);
       if (!skeleton) return null;
 
       // Validate the result against our schema via the runtime Effect system.
@@ -87,6 +98,7 @@ export function useProjectIndex(): {
   const waiting = error ? isStudioWaiting(error) : false;
 
   const refresh = useCallback(() => {
+    forceFullRef.current = true;
     void queryClient.invalidateQueries({ queryKey: projectIndexKey });
   }, [queryClient, projectIndexKey]);
 

@@ -14,7 +14,11 @@ import type {
   ExplorerSyncResult,
   ExplorerTreeUpdate,
 } from "../lib/explorer";
-import type { ProjectIndexProgramEnvelope, ProjectSkeleton } from "../lib/projectIndex";
+import type {
+  ProjectIndexPrevious,
+  ProjectIndexProgramEnvelope,
+  ProjectSkeleton,
+} from "../lib/projectIndex";
 import { DEFAULT_VERIFICATION_LEVEL, VerificationLevelSchema } from "../lib/verification";
 import type {
   CaptureContext,
@@ -247,6 +251,7 @@ export interface DesktopApi {
   invokeProjectIndexProgram(
     artifact: GeneratedProgramArtifact,
     studioId: string,
+    previous?: ProjectIndexPrevious | null,
   ): Promise<ProjectSkeleton>;
   getOpenCodeInfo(): Promise<OpenCodeInfo>;
   /** The folder OpenCode installs into, for antivirus exclusions. Null outside the desktop app. */

@@ -49,8 +49,8 @@ const api: DesktopApi = {
   invokeExplorerProgram: (artifact, studioId) =>
     ipcRenderer.invoke(channels.invokeExplorerProgram, artifact, studioId),
   listExplorerProgramTools: () => ipcRenderer.invoke(channels.listExplorerProgramTools),
-  invokeProjectIndexProgram: (artifact, studioId) =>
-    ipcRenderer.invoke(channels.invokeProjectIndexProgram, artifact, studioId),
+  invokeProjectIndexProgram: (artifact, studioId, previous) =>
+    ipcRenderer.invoke(channels.invokeProjectIndexProgram, artifact, studioId, previous ?? null),
   relaunch: () => ipcRenderer.invoke(channels.relaunch),
   getBlenderToolsState: () => ipcRenderer.invoke(channels.getBlenderToolsState),
   installBlenderTools: () => ipcRenderer.invoke(channels.installBlenderTools),

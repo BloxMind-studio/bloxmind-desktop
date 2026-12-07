@@ -209,10 +209,35 @@ const projectIndexSource = `
 ${NORMALIZE_MCP_RESULT}
 ${REQUIRE_PARSER}
 ${SCRIPT_SOURCE_HELPERS}
-async function run({ input, callTool }: { input: { studioId?: string }; callTool: (name: string, args: Record<string, unknown>) => Promise<unknown> }) {
+async function run({ input, callTool }: { input: { studioId?: string; previous?: { modules?: Array<Record<string, unknown>> } | null }; callTool: (name: string, args: Record<string, unknown>) => Promise<unknown> }) {
   const studioId = typeof input?.studioId === "string" ? input.studioId : "";
   if (!studioId) {
     throw new Error("The project index needs a Studio target. Select one in BloxMind and try again.");
+  }
+
+  // Incremental reuse: a cheap fingerprint of each tree row. When the previous run's fingerprint
+  // for a path still matches, its dependencies are reused and its source is not read again.
+  // Scripts that could not be read carry no fingerprint, so they are always retried.
+  function fingerprintOf(row: any): string {
+    const text = JSON.stringify([
+      row?.name ?? "",
+      row?.className ?? "",
+      row?.fullPath ?? row?.path ?? "",
+      row?.properties ?? {},
+      row?.attributes ?? {},
+    ]);
+    let hash = 5381;
+    for (let i = 0; i < text.length; i++) {
+      hash = (((hash << 5) + hash) ^ text.charCodeAt(i)) >>> 0;
+    }
+    return hash.toString(36);
+  }
+  const previousByPath = new Map<string, any>();
+  const previousModules = Array.isArray(input?.previous?.modules) ? input.previous.modules : [];
+  for (const entry of previousModules) {
+    if (entry && typeof entry === "object" && typeof entry.path === "string") {
+      previousByPath.set(entry.path, entry);
+    }
   }
 
   // Studio requires a data model type: "Edit" normally, "Server"/"Client"
@@ -296,6 +321,9 @@ async function run({ input, callTool }: { input: { studioId?: string }; callTool
       path: path,
       name: instanceName,
       className: className,
+      fingerprint: fingerprintOf(row),
+      reusedDependencies: null,
+      reusedSourceLength: 0,
       source: null,
       readError: null,
     });
@@ -303,6 +331,29 @@ async function run({ input, callTool }: { input: { studioId?: string }; callTool
 
   const scripts = [...byPath.values()].sort(function (a, b) {
     return a.path.localeCompare(b.path);
+  });
+
+  // Reuse previous results for scripts whose tree row is unchanged. Everything else — new,
+  // renamed, moved, changed, or previously unreadable scripts — goes through script_read.
+  for (const script of scripts) {
+    const prev = previousByPath.get(script.path);
+    if (
+      prev &&
+      typeof prev.fingerprint === "string" &&
+      prev.fingerprint !== "" &&
+      prev.fingerprint === script.fingerprint &&
+      prev.className === script.className &&
+      Array.isArray(prev.dependencies)
+    ) {
+      script.reusedDependencies = prev.dependencies.filter(function (dep: unknown) {
+        return typeof dep === "string";
+      });
+      script.reusedSourceLength =
+        typeof prev.sourceLength === "number" && prev.sourceLength >= 0 ? prev.sourceLength : 0;
+    }
+  }
+  const toRead = scripts.filter(function (script) {
+    return script.reusedDependencies === null;
   });
 
   // Read sources with bounded concurrency. The runtime ends a program after
@@ -330,12 +381,12 @@ async function run({ input, callTool }: { input: { studioId?: string }; callTool
     while (true) {
       if (readsAborted) return;
       const index = cursor++;
-      if (index >= scripts.length) return;
+      if (index >= toRead.length) return;
       if (Date.now() - startedAt > READ_BUDGET_MS) {
         budgetExhausted = true;
         return;
       }
-      const script = scripts[index];
+      const script = toRead[index];
       try {
         const result = await callTool("script_read", {
           studio_id: studioId,
@@ -362,27 +413,33 @@ async function run({ input, callTool }: { input: { studioId?: string }; callTool
   }
 
   const readers = [];
-  const readerCount = Math.min(CONCURRENCY, scripts.length);
+  const readerCount = Math.min(CONCURRENCY, toRead.length);
   for (let i = 0; i < readerCount; i++) readers.push(readNext());
   await Promise.all(readers);
 
   let unreadableScripts = 0;
   for (const script of scripts) {
-    if (script.source === null) unreadableScripts++;
+    if (script.source === null && script.reusedDependencies === null) unreadableScripts++;
   }
 
   const modules = scripts.map(function (script) {
     const source: string | null = script.source;
+    const reused: string[] | null = script.reusedDependencies;
     // De-duplicate: a module that requires the same path twice is one edge.
     // Resolve relative paths against this script so the graph can link them.
-    const dependencies = source === null ? [] : [...new Set(parseRequires(source).map(function (dep) {
-      return resolveDependency(dep, script.path);
-    }))];
+    const dependencies =
+      source === null
+        ? (reused ?? [])
+        : [...new Set(parseRequires(source).map(function (dep) {
+            return resolveDependency(dep, script.path);
+          }))];
     return {
       path: script.path,
       name: script.name,
       className: script.className,
-      sourceLength: source === null ? 0 : source.length,
+      sourceLength: source === null ? (reused ? script.reusedSourceLength : 0) : source.length,
+      // Only scripts actually read (or validly reused) carry a fingerprint forward.
+      fingerprint: source === null && reused === null ? "" : script.fingerprint,
       dependencies: dependencies,
     };
   });
@@ -483,6 +540,7 @@ async function run({ input, callTool }: { input: { studioId?: string }; callTool
       name: mod.name,
       className: mod.className,
       sourceLength: mod.sourceLength,
+      fingerprint: typeof mod.fingerprint === "string" ? mod.fingerprint : "",
       dependencies: mod.dependencies,
       dependentsCount: (requiredBy.get(mod.path) || new Set()).size,
       dependencyDepth: computeDepth(mod.path),

@@ -36,7 +36,11 @@ import {
   ExplorerSnapshotSchema,
   ExplorerSyncRequestSchema,
 } from "../src/lib/explorer";
-import { ProjectIndexProgramEnvelopeSchema, ProjectSkeletonSchema } from "../src/lib/projectIndex";
+import {
+  ProjectIndexPreviousSchema,
+  ProjectIndexProgramEnvelopeSchema,
+  ProjectSkeletonSchema,
+} from "../src/lib/projectIndex";
 import { GeneratedProgramArtifactSchema } from "../src/types/generatedProgram";
 import {
   StudioTargetDiscoverySchema,
@@ -779,13 +783,17 @@ const registerIpcHandlers = Effect.sync(() => {
     ),
   );
   safeIpcHandle(channels.invokeProjectIndexProgram,
-    (_event, input: unknown, studioIdInput: unknown) =>
+    (_event, input: unknown, studioIdInput: unknown, previousInput: unknown) =>
       openCodeRuntime.runPromise(
         Effect.gen(function* () {
           const artifact = yield* Schema.decodeUnknown(GeneratedProgramArtifactSchema)(input);
           const studioId = yield* Schema.decodeUnknown(
             Schema.String.pipe(Schema.minLength(1), Schema.maxLength(512)),
           )(studioIdInput);
+          // Optional incremental cache from the last run; a malformed one just means a full read.
+          const previous = yield* Schema.decodeUnknown(ProjectIndexPreviousSchema)(
+            previousInput,
+          ).pipe(Effect.catchAll(() => Effect.succeed(null)));
           if (
             artifact.contract.name !== "project-index" ||
             artifact.contract.outputSchemaVersion !== "project-index-skeleton-v1"
@@ -795,7 +803,7 @@ const registerIpcHandlers = Effect.sync(() => {
             );
           }
           const runtime = yield* GeneratedProgramRuntime;
-          const result = yield* runtime.invoke({ artifact, input: { studioId } });
+          const result = yield* runtime.invoke({ artifact, input: { studioId, previous } });
           return yield* Schema.decodeUnknown(ProjectSkeletonSchema)(result.value).pipe(
             Effect.mapError(
               (cause) => new DesktopMainError({ message: "Project index output is invalid", cause }),
