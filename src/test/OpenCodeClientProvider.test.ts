@@ -86,6 +86,52 @@ describe("OpenCode query lifecycle", () => {
     expect(sessions?.map((session) => session.id)).toEqual(["visible"]);
   });
 
+  it("fast startup prefetch skips the slow provider catalog entirely", async () => {
+    const providerList = vi
+      .fn()
+      .mockResolvedValue({ data: { all: [], connected: [], default: {} } });
+    const providerAuth = vi.fn().mockResolvedValue({ data: {} });
+    const client = {
+      experimental: {
+        session: {
+          list: vi.fn().mockResolvedValue({
+            data: [{ id: "visible", time: { created: 2 }, metadata: {} }],
+          }),
+        },
+      },
+      session: { status: vi.fn().mockResolvedValue({ data: {} }) },
+      provider: { list: providerList, auth: providerAuth },
+      app: { agents: vi.fn().mockResolvedValue({ data: [{ name: "build", mode: "primary" }] }) },
+    } as unknown as OpencodeClient;
+    const queryClient = makeQueryClient();
+
+    await prefetchServerState(client, queryClient, { fastOnly: true });
+
+    expect(providerList).not.toHaveBeenCalled();
+    expect(providerAuth).not.toHaveBeenCalled();
+    expect(queryClient.getQueryData(qk.providers)).toBeUndefined();
+    expect(queryClient.getQueryData<Array<{ id: string }>>(qk.sessions)?.map((s) => s.id)).toEqual([
+      "visible",
+    ]);
+    expect(queryClient.getQueryData(qk.agents)).toEqual([
+      { id: "build", name: "build", mode: "primary" },
+    ]);
+  });
+
+  it("fast startup prefetch fails when every fast endpoint is unavailable", async () => {
+    const unavailable = vi.fn().mockRejectedValue(new Error("unavailable"));
+    const client = {
+      experimental: { session: { list: unavailable } },
+      session: { status: unavailable },
+      provider: { list: unavailable, auth: unavailable },
+      app: { agents: unavailable },
+    } as unknown as OpencodeClient;
+
+    await expect(
+      prefetchServerState(client, makeQueryClient(), { fastOnly: true }),
+    ).rejects.toThrow("OpenCode server state is unavailable");
+  });
+
   it("invalidates every active-session snapshot after SSE connects", async () => {
     const queryClient = makeQueryClient();
     const activeKeys = [

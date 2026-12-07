@@ -29,6 +29,12 @@ export const SSE_POLL_INTERVAL = 1_000; // Server health-check poll interval
 export const SSE_POLL_TIMEOUT = 3_000; // Per-poll request timeout
 /** The engine can start and then never serve; don't leave the loading screen waiting forever. */
 export const SERVER_WAIT_MS = 60_000;
+/**
+ * How long startup waits for the fast local prefetch (sessions/status/agents) before showing
+ * the app anyway. Those are local reads and normally land in well under a second; the cap only
+ * guards a wedged endpoint. The provider catalog is never awaited here (see init()).
+ */
+export const STARTUP_PREFETCH_BUDGET_MS = 3_000;
 export const SIDE_PANEL_EXIT_MS = 180; // Side panel exit animation duration
 
 type AppStatus = "waiting" | "ready" | "error";
@@ -357,7 +363,20 @@ export function OpenCodeClientProvider({
           headers: { Authorization: authorization },
         });
         setStartupPhase("workspace");
-        await prefetchServerState(newClient, queryClient);
+        // Await only the fast local reads (sessions/status/agents), capped: the provider
+        // catalog build can take seconds and must not hold the whole UI hostage. Its own
+        // query (enabled on the client) fetches it in the background and fills the picker
+        // when ready; a slow catalog then shows as "loading models", not "not connected".
+        const fastPrefetch = prefetchServerState(newClient, queryClient, { fastOnly: true });
+        void fastPrefetch.catch((error) => {
+          console.warn("Fast startup prefetch failed; queries will retry:", error);
+        });
+        await Promise.race([
+          fastPrefetch.catch(() => {}),
+          new Promise<void>((resolve) => {
+            retryTimer = setTimeout(resolve, STARTUP_PREFETCH_BUDGET_MS);
+          }),
+        ]);
         if (cancelled) return;
 
         engineRef.current = { authorization, port: ocPort, workspace };
@@ -690,46 +709,71 @@ export function OpenCodeClientProvider({
 // Hooks have their own queryFn as fallback, but seeding the cache here
 // avoids extra round-trips on first render.
 
-export async function prefetchServerState(client: OpencodeClient, queryClient: QueryClient) {
+export async function prefetchServerState(
+  client: OpencodeClient,
+  queryClient: QueryClient,
+  options: { fastOnly?: boolean } = {},
+) {
+  // OC2 `archived: true` filters to archived sessions only; omit to list all.
+  const sessionPromise = client.experimental.session.list({}, { throwOnError: true });
+  const statusPromise = client.session.status({}, { throwOnError: true });
+  const agentsPromise = client.app.agents({}, { throwOnError: true });
+
+  const seedSessions = (result: PromiseSettledResult<Awaited<typeof sessionPromise>>) => {
+    if (result.status !== "fulfilled" || !result.value.data) return;
+    const sorted = (result.value.data as Array<{ id: string; time: { created: number } }>)
+      .filter(isVisibleSession as (s: unknown) => boolean)
+      .sort((a, b) => b.time.created - a.time.created) as unknown as typeof result.value.data;
+    queryClient.setQueryData(qk.sessions, sorted);
+  };
+  const seedStatuses = (result: PromiseSettledResult<Awaited<typeof statusPromise>>) => {
+    if (result.status === "fulfilled" && result.value.data) {
+      queryClient.setQueryData(qk.statuses, result.value.data);
+    }
+  };
+  const seedAgents = (result: PromiseSettledResult<Awaited<typeof agentsPromise>>) => {
+    if (result.status === "fulfilled" && result.value.data && Array.isArray(result.value.data)) {
+      queryClient.setQueryData(
+        qk.agents,
+        (result.value.data as Array<Record<string, unknown>>).map((agent) => ({
+          ...agent,
+          id: typeof agent.id === "string" ? agent.id : agent.name,
+        })),
+      );
+    }
+  };
+
+  if (options.fastOnly) {
+    // Startup path: sessions/status/agents are local reads. The provider catalog (which can
+    // take seconds to build) is fetched by useProvidersQuery itself once the client exists.
+    const results = await Promise.allSettled([sessionPromise, statusPromise, agentsPromise]);
+    if (results.every((result) => result.status === "rejected")) {
+      throw new Error("OpenCode server state is unavailable");
+    }
+    seedSessions(results[0]);
+    seedStatuses(results[1]);
+    seedAgents(results[2]);
+    return;
+  }
+
   const results = await Promise.allSettled([
-    // OC2 `archived: true` filters to archived sessions only; omit to list all.
-    client.experimental.session.list({}, { throwOnError: true }),
+    sessionPromise,
     client.provider.list({}, { throwOnError: true }),
-    client.session.status({}, { throwOnError: true }),
-    client.app.agents({}, { throwOnError: true }),
+    statusPromise,
+    agentsPromise,
     client.provider.auth({}, { throwOnError: true }),
   ]);
   if (results.every((result) => result.status === "rejected")) {
     throw new Error("OpenCode server state is unavailable");
   }
   const [sessionResult, providerResult, statusResult, agentsResult, authResult] = results;
-  const sessionRes = sessionResult.status === "fulfilled" ? sessionResult.value : undefined;
+
+  seedSessions(sessionResult);
+  seedStatuses(statusResult);
+  seedAgents(agentsResult);
+
   const providerRes = providerResult.status === "fulfilled" ? providerResult.value : undefined;
-  const statusRes = statusResult.status === "fulfilled" ? statusResult.value : undefined;
-  const agentsRes = agentsResult.status === "fulfilled" ? agentsResult.value : undefined;
   const authRes = authResult.status === "fulfilled" ? authResult.value : undefined;
-
-  if (sessionRes?.data) {
-    const sorted = (sessionRes.data as Array<{ id: string; time: { created: number } }>)
-      .filter(isVisibleSession as (s: unknown) => boolean)
-      .sort((a, b) => b.time.created - a.time.created) as unknown as typeof sessionRes.data;
-    queryClient.setQueryData(qk.sessions, sorted);
-  }
-
-  if (statusRes?.data) {
-    queryClient.setQueryData(qk.statuses, statusRes.data);
-  }
-
-  if (agentsRes?.data && Array.isArray(agentsRes.data)) {
-    queryClient.setQueryData(
-      qk.agents,
-      (agentsRes.data as Array<Record<string, unknown>>).map((agent) => ({
-        ...agent,
-        id: typeof agent.id === "string" ? agent.id : agent.name,
-      })),
-    );
-  }
-
   if (providerRes?.data) {
     const providerData = authRes?.data
       ? { ...providerRes.data, authMethods: authRes.data }
