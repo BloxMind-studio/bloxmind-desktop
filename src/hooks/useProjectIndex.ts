@@ -9,6 +9,7 @@ import {
   ProjectSkeletonSchema,
   toProjectIndexPrevious,
 } from "@/lib/projectIndex";
+import { persistIndex, readPersistedIndex } from "@/lib/projectIndexCache";
 import { qk } from "@/lib/queryKeys";
 import { useOpenCodeClient } from "@/providers/OpenCodeClientProvider";
 import { useStudioTargetOptional } from "@/providers/StudioTargetProvider";
@@ -73,14 +74,21 @@ export function useProjectIndex(): {
       // Step 2: Invoke the compiled program with the selected Studio target.
       // Studio's tools need the real studio_id; without it they fail.
       // Hand over the last skeleton so unchanged scripts are not re-read on automatic refreshes.
+      // On a cold start the persisted skeleton for this target plays the same role; the program
+      // verifies fingerprints against the live tree, so a stale hint can only cost a re-read.
       const cached = queryClient.getQueryData<ProjectSkeleton>(projectIndexKey);
-      const previous = forceFullRef.current || !cached ? null : toProjectIndexPrevious(cached);
+      const previous = forceFullRef.current
+        ? null
+        : cached
+          ? toProjectIndexPrevious(cached)
+          : readPersistedIndex(targetKey);
       forceFullRef.current = false;
       const skeleton = await desktop.invokeProjectIndexProgram(program, targetKey, previous);
       if (!skeleton) return null;
 
       // Validate the result against our schema via the runtime Effect system.
       const decoded = Schema.decodeUnknownSync(ProjectSkeletonSchema)(skeleton);
+      persistIndex(targetKey, decoded);
       return decoded;
     },
     enabled: ready && !!client && hasStudioTarget,
