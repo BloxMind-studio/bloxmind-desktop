@@ -6,6 +6,7 @@
 
 const SETTINGS_OPEN_KEY = "bloxmind:ui:settings-open";
 const SETTINGS_TAB_KEY = "bloxmind:ui:settings-tab";
+const ACTIVE_SESSION_KEY = "bloxmind:ui:active-session";
 
 function read(key: string): string | null {
   try {
@@ -40,4 +41,22 @@ export function readSettingsTab<T extends string>(allowed: readonly T[], fallbac
 
 export function writeSettingsTab(tab: string): void {
   write(SETTINGS_TAB_KEY, tab);
+}
+
+/** The chat that was open when the app last closed, so a restart lands back in it. */
+export function readActiveSessionId(): string | null {
+  const stored = read(ACTIVE_SESSION_KEY);
+  return stored ? stored : null;
+}
+
+export function writeActiveSessionId(sessionID: string): void {
+  write(ACTIVE_SESSION_KEY, sessionID);
+}
+
+export function clearActiveSessionId(): void {
+  try {
+    localStorage.removeItem(ACTIVE_SESSION_KEY);
+  } catch {
+    // Best-effort only.
+  }
 }

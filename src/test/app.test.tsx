@@ -407,6 +407,52 @@ describe("User journeys", () => {
     expect(await screen.findByText(/Blender modeling → export to Roblox Studio/)).toBeVisible();
   });
 
+  it("reopens the session that was open before the app restarted", async () => {
+    localStorage.setItem("bloxmind:ui:active-session", "s1");
+    const session = makeSession("s1", "Restored Session");
+    const time = { created: Date.now(), updated: Date.now() };
+    const client = createClient({
+      get: vi.fn().mockResolvedValue({ data: session }),
+      messages: vi.fn().mockResolvedValue({
+        data: [
+          {
+            info: { id: "msg_u", sessionID: "s1", role: "user", time },
+            parts: [
+              {
+                id: "part_u",
+                messageID: "msg_u",
+                sessionID: "s1",
+                type: "text",
+                text: "Welcome back message",
+                time,
+              },
+            ],
+          },
+        ],
+      }),
+    });
+    const queryClient = createQueryClient();
+    seedReadyState(queryClient, { sessions: [session] });
+
+    render(<TestApp client={client} queryClient={queryClient} />);
+
+    // No click needed: the stored session is restored once the list loads.
+    expect(await screen.findByText("Welcome back message")).toBeVisible();
+    expect(screen.queryByText("What would you like to build?")).not.toBeInTheDocument();
+  });
+
+  it("forgets a stored session that no longer exists", async () => {
+    localStorage.setItem("bloxmind:ui:active-session", "ses_gone");
+    const client = createClient();
+    const queryClient = createQueryClient();
+    seedReadyState(queryClient, { sessions: [] });
+
+    render(<TestApp client={client} queryClient={queryClient} />);
+
+    expect(await screen.findByText("What would you like to build?")).toBeVisible();
+    await waitFor(() => expect(localStorage.getItem("bloxmind:ui:active-session")).toBeNull());
+  });
+
   it("guides the user until Roblox Studio connects", async () => {
     const client = createClient();
     const studioStatus = vi

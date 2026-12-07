@@ -1,7 +1,10 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
+  clearActiveSessionId,
+  readActiveSessionId,
   readSettingsOpen,
   readSettingsTab,
+  writeActiveSessionId,
   writeSettingsOpen,
   writeSettingsTab,
 } from "../lib/uiState";
@@ -19,6 +22,14 @@ describe("persisted UI state", () => {
     expect(readSettingsOpen()).toBe(true);
     writeSettingsOpen(false);
     expect(readSettingsOpen()).toBe(false);
+  });
+
+  it("remembers the active session across restarts", () => {
+    expect(readActiveSessionId()).toBeNull();
+    writeActiveSessionId("ses_123");
+    expect(readActiveSessionId()).toBe("ses_123");
+    clearActiveSessionId();
+    expect(readActiveSessionId()).toBeNull();
   });
 
   it("remembers the Settings tab and falls back for unknown values", () => {

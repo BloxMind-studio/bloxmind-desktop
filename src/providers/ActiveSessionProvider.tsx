@@ -1,6 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { createContext, type ReactNode, useCallback, useContext, useMemo, useState } from "react";
 import { qk } from "@/lib/queryKeys";
+import { clearActiveSessionId, writeActiveSessionId } from "@/lib/uiState";
 
 interface ActiveSessionContextValue {
   activeSessionId: string | null;
@@ -35,6 +36,8 @@ export function ActiveSessionProvider({
     async (sessionID: string) => {
       activeSessionIdRef.current = sessionID;
       setActiveSessionId(sessionID);
+      // Remembered across restarts: Chat restores this session once the list has loaded.
+      writeActiveSessionId(sessionID);
       queryClient.setQueryData(qk.sessionError(sessionID), null);
 
       // Mark every session-owned snapshot stale. The newly mounted observers fetch
@@ -56,6 +59,7 @@ export function ActiveSessionProvider({
   const clearSession = useCallback(() => {
     activeSessionIdRef.current = null;
     setActiveSessionId(null);
+    clearActiveSessionId();
   }, [activeSessionIdRef]);
 
   const value = useMemo<ActiveSessionContextValue>(

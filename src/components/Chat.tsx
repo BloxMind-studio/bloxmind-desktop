@@ -24,7 +24,12 @@ import { useStudioConnection } from "@/hooks/useStudioConnection";
 import { analyticsProperties, POSTHOG_PROJECT_TOKEN } from "@/lib/analytics";
 import { desktop } from "@/lib/desktop";
 import { setChatOnScreen, setSessionOpener } from "@/lib/sessionNotifications";
-import { readSettingsOpen, writeSettingsOpen } from "@/lib/uiState";
+import {
+  clearActiveSessionId,
+  readActiveSessionId,
+  readSettingsOpen,
+  writeSettingsOpen,
+} from "@/lib/uiState";
 import { useActiveSession } from "@/providers/ActiveSessionProvider";
 import { useExplorerReference } from "@/providers/ExplorerReferenceProvider";
 import { SIDE_PANEL_EXIT_MS, useOpenCodeClient } from "@/providers/OpenCodeClientProvider";
@@ -334,6 +339,19 @@ function Chat() {
       clearSession();
     }
   }, [activeSessionId, allSessions, clearSession]);
+
+  // Restart lands back in the chat that was open, not on Home. The stored id is only honored
+  // once the session list has loaded, and only if that session still exists.
+  useEffect(() => {
+    if (activeSessionId || !allSessions) return;
+    const stored = readActiveSessionId();
+    if (!stored) return;
+    if (allSessions.some((session) => session.id === stored)) {
+      void selectSession(stored);
+    } else {
+      clearActiveSessionId();
+    }
+  }, [activeSessionId, allSessions, selectSession]);
 
   useEffect(() => {
     if (sidePanelTimerRef.current !== null) {
