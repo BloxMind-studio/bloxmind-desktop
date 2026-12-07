@@ -2,6 +2,7 @@ import type { QueryClient } from "@tanstack/react-query";
 import { isWindowFocused, notify } from "@/lib/notifications";
 import type { Session, SessionStatus } from "@/lib/opencode/types";
 import { qk } from "@/lib/queryKeys";
+import { isSessionAutoAllow } from "@/lib/sessionAutoAllow";
 import { isVisibleSession } from "@/lib/sessionVisibility";
 import { maybeShowStarCallout } from "@/lib/starCallout";
 
@@ -36,8 +37,51 @@ function eventType(event: unknown): string {
  * Turns chat events into notifications. A chat the user is looking at already shows all of this,
  * so it only speaks up when the window is in the background or the event is for another chat.
  */
+/** How long an announced permission request stays deduplicated (SSE replays included). */
+const PERMISSION_DEDUPE_TTL_MS = 120_000;
+/** Minimum gap between approval toasts for one session, however many requests arrive. */
+const PERMISSION_COOLDOWN_MS = 15_000;
+const MAX_TRACKED_PERMISSIONS = 200;
+
 export class SessionNotifier {
   private readonly busySessions = new Set<string>();
+  private readonly announcedPermissions = new Map<string, number>();
+  private readonly lastPermissionAtBySession = new Map<string, number>();
+  private readonly now: () => number;
+  private readonly permissionCooldownMs: number;
+
+  constructor(options: { now?: () => number; permissionCooldownMs?: number } = {}) {
+    this.now = options.now ?? Date.now;
+    this.permissionCooldownMs = options.permissionCooldownMs ?? PERMISSION_COOLDOWN_MS;
+  }
+
+  /**
+   * Whether this permission.asked event should raise an approval toast. The engine replays
+   * still-pending requests after an SSE reconnect, and a busy agent asks constantly — without
+   * this, every replay and every burst becomes a system notification and a chime, including
+   * for chats whose session auto-allow answers without ever asking the user.
+   */
+  private shouldAnnouncePermission(sessionID: string, requestID: string | null): boolean {
+    if (isSessionAutoAllow(sessionID)) return false;
+    const now = this.now();
+    if (requestID) {
+      const announcedAt = this.announcedPermissions.get(requestID);
+      if (announcedAt !== undefined && now - announcedAt < PERMISSION_DEDUPE_TTL_MS) return false;
+    }
+    const lastAt = this.lastPermissionAtBySession.get(sessionID);
+    if (lastAt !== undefined && now - lastAt < this.permissionCooldownMs) return false;
+
+    if (requestID) {
+      this.announcedPermissions.set(requestID, now);
+      while (this.announcedPermissions.size > MAX_TRACKED_PERMISSIONS) {
+        const oldest = this.announcedPermissions.keys().next().value;
+        if (oldest === undefined) break;
+        this.announcedPermissions.delete(oldest);
+      }
+    }
+    this.lastPermissionAtBySession.set(sessionID, now);
+    return true;
+  }
 
   /** A turn that started before the event stream did never reports its start. */
   trackRunning(statuses: Record<string, SessionStatus> | undefined): void {
@@ -111,11 +155,20 @@ export class SessionNotifier {
       case "form.created":
         if (data.sessionID) announce(data.sessionID, "chat_question", "BloxBot has a question");
         break;
-      case "permission.asked":
-        if (data.sessionID) {
-          announce(data.sessionID, "chat_permission", "BloxMind needs your approval");
+      case "permission.asked": {
+        const sessionID = data.sessionID as string | undefined;
+        if (!sessionID) break;
+        const requestID = typeof data.id === "string" ? data.id : null;
+        if (this.shouldAnnouncePermission(sessionID, requestID)) {
+          announce(sessionID, "chat_permission", "BloxMind needs your approval");
         }
         break;
+      }
+      case "permission.replied": {
+        const requestID = data.requestID as string | undefined;
+        if (requestID) this.announcedPermissions.delete(requestID);
+        break;
+      }
     }
   }
 }
