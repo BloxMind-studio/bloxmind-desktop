@@ -331,7 +331,7 @@ const ChatSidebar = memo(function ChatSidebar({
             </div>
           </div>
 
-          <div className="flex-1 overflow-y-auto overflow-x-hidden py-1">
+          <div className="app-scrollbar flex-1 overflow-y-auto overflow-x-hidden py-1">
             {activeSessions.length === 0 && snoozedSessions.length === 0 && (
               <div className="animate-fade-in px-3 py-6 text-center text-xs text-muted-foreground">
                 No sessions yet.
@@ -497,7 +497,7 @@ const ChatSidebar = memo(function ChatSidebar({
               </button>
 
               {snoozedExpanded && (
-                <div className="max-h-40 overflow-y-auto overflow-x-hidden pb-1">
+                <div className="app-scrollbar max-h-40 overflow-y-auto overflow-x-hidden pb-1">
                   {snoozedSessions.map((session) => (
                     <div
                       key={session.id}

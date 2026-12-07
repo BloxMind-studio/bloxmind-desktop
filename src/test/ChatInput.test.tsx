@@ -538,6 +538,24 @@ describe("ChatInput", () => {
     expect(screen.getByText("Context").nextElementSibling).toHaveTextContent("200,000 tokens");
   });
 
+  it("uses the themed scrollbar in the model picker list", async () => {
+    const client = createClient();
+    const qc = createQueryClient();
+
+    render(<TestChatInput client={client} queryClient={qc} />);
+
+    const trigger = await screen.findByText("claude-3.5-sonnet");
+    await act(async () => {
+      fireEvent.click(trigger);
+    });
+
+    const search = await screen.findByPlaceholderText("Search models...");
+    const picker = search.closest("div.z-50");
+    expect(picker).not.toBeNull();
+    // Without app-scrollbar this falls back to the chunky native Windows scrollbar.
+    expect(picker?.querySelector(".app-scrollbar.overflow-y-auto")).not.toBeNull();
+  });
+
   it("attaches an image to the submitted message", async () => {
     const client = createClient();
     const qc = createQueryClient();

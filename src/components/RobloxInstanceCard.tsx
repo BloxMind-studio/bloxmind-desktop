@@ -371,7 +371,7 @@ const RobloxInstanceCard = memo(function RobloxInstanceCard({ output }: RobloxIn
               <summary className="cursor-pointer text-[10px] font-medium text-muted-foreground/60 transition-colors hover:text-muted-foreground">
                 {otherProps.length} more propert{otherProps.length === 1 ? "y" : "ies"}
               </summary>
-              <div className="mt-1 max-h-40 overflow-y-auto">
+              <div className="app-scrollbar mt-1 max-h-40 overflow-y-auto">
                 <table className="w-full border-collapse text-[10px]">
                   <tbody>
                     {otherProps.map(([key, value]) => {

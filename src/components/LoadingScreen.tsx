@@ -312,7 +312,7 @@ function LoadingScreen({
                   <p className="leading-relaxed">
                     Share these details if support asks for them. They may include local file paths.
                   </p>
-                  <pre className="mt-2 max-h-32 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted p-2 font-mono text-[10px] leading-relaxed text-foreground/70">
+                  <pre className="app-scrollbar mt-2 max-h-32 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted p-2 font-mono text-[10px] leading-relaxed text-foreground/70">
                     {technicalDetail}
                   </pre>
                   <button

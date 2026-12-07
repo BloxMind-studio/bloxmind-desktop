@@ -918,7 +918,7 @@ function ChatInput({
                 </div>
               </div>
               <div
-                className="flex-1 overflow-y-auto p-1"
+                className="app-scrollbar flex-1 overflow-y-auto p-1"
                 onMouseLeave={() => setHoveredModel(null)}
               >
                 {modelsByProvider.map(([id, group]) => renderProviderGroup(id, group))}
@@ -1144,7 +1144,7 @@ function ChatInput({
         className={`rounded-xl border bg-background transition-shadow focus-within:ring-2 ring-ring/20 ${isDragging ? "ring-2 ring-blue-400 border-blue-300 bg-blue-50/30" : ""}`}
       >
         {attachments.length > 0 && (
-          <div className="flex gap-2 overflow-x-auto px-3 pt-2 pb-1">
+          <div className="app-scrollbar flex gap-2 overflow-x-auto px-3 pt-2 pb-1">
             {attachments.map((a, idx) => (
               <div key={a.id} className="group relative shrink-0">
                 <button

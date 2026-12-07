@@ -210,7 +210,7 @@ export default function PlaytestPanel({ onClose }: { onClose: () => void }) {
           ×
         </button>
       </header>
-      <div className="flex-1 overflow-y-auto p-5">
+      <div className="app-scrollbar flex-1 overflow-y-auto p-5">
         {!plan ? (
           <div className="flex h-full flex-col items-center justify-center text-center">
             <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-2xl border bg-background text-2xl">

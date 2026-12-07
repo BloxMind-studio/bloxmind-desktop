@@ -91,6 +91,13 @@ html.layout-compact .m-0 {
   background-clip: padding-box;
 }
 
+/* No classic Windows arrow buttons on the themed scrollbar. */
+.app-scrollbar::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
 .syntax-token {
   color: var(--syntax-light);
   font: inherit;

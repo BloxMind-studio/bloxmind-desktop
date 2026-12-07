@@ -112,7 +112,7 @@ export default function ProviderCheckPopover({
         <div
           role="listbox"
           aria-label="Model to check"
-          className={`min-h-0 flex-1 overflow-y-auto p-1 ${models.length > SEARCH_THRESHOLD ? "" : "border-t"}`}
+          className={`app-scrollbar min-h-0 flex-1 overflow-y-auto p-1 ${models.length > SEARCH_THRESHOLD ? "" : "border-t"}`}
         >
           {visible.map((model) => {
             const isPicked = model.id === picked?.id;

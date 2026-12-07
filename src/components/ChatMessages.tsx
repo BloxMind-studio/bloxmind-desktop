@@ -1011,7 +1011,7 @@ const markdownComponents: Components = {
   },
   table({ children }) {
     return (
-      <div className="mb-2 overflow-x-auto last:mb-0">
+      <div className="app-scrollbar mb-2 overflow-x-auto last:mb-0">
         <table className="min-w-full border-collapse text-[12px]">{children}</table>
       </div>
     );

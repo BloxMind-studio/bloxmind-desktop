@@ -133,7 +133,7 @@ function Settings({ onClose }: SettingsProps) {
           open in a small window) the sidebar becomes a tab row on top. */}
       <div className="flex min-h-0 flex-1 flex-col @xl:flex-row">
         {/* Sidebar */}
-        <div className="flex shrink-0 gap-1 overflow-x-auto border-b px-1.5 py-2 @xl:w-40 @xl:flex-col @xl:gap-0 @xl:overflow-visible @xl:border-r @xl:border-b-0 @xl:px-0 @xl:py-3">
+        <div className="app-scrollbar flex shrink-0 gap-1 overflow-x-auto border-b px-1.5 py-2 @xl:w-40 @xl:flex-col @xl:gap-0 @xl:overflow-visible @xl:border-r @xl:border-b-0 @xl:px-0 @xl:py-3">
           <div className="hidden px-3 pb-2 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground @xl:block">
             Server
           </div>
@@ -389,7 +389,7 @@ function Settings({ onClose }: SettingsProps) {
         </div>
 
         {/* Content area */}
-        <div className="min-h-0 min-w-0 flex-1 overflow-y-auto">
+        <div className="app-scrollbar min-h-0 min-w-0 flex-1 overflow-y-auto">
           {tab === "general" && <GeneralTab />}
           {tab === "notifications" && <NotificationsTab />}
           {tab === "providers" && <ProvidersTab />}
