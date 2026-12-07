@@ -2,6 +2,7 @@ import { Box, ChevronRight, Search, Sparkles } from "lucide-react";
 import posthog from "posthog-js/dist/module.full.no-external.js";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
+import { DiagnosticsTab } from "@/components/DiagnosticsTab";
 import ProviderCheckPopover from "@/components/ProviderCheckPopover";
 import ProviderConnectDialog from "@/components/ProviderConnectDialog";
 import ProviderLogo from "@/components/ProviderLogo";
@@ -75,6 +76,7 @@ type SettingsTab =
   | "engine"
   | "behavior"
   | "connection"
+  | "diagnostics"
   | "appearance"
   | "privacy"
   | "about";
@@ -285,6 +287,28 @@ function Settings({ onClose }: SettingsProps) {
             Connection
           </button>
           <button
+            onClick={() => setTab("diagnostics")}
+            className={`mx-1.5 flex items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs transition-colors ${
+              tab === "diagnostics"
+                ? "bg-accent font-medium text-foreground"
+                : "text-muted-foreground hover:bg-accent hover:text-foreground"
+            }`}
+          >
+            <svg
+              width="13"
+              height="13"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M22 12h-4l-3 9L9 3l-3 9H2" />
+            </svg>
+            Diagnostics
+          </button>
+          <button
             onClick={() => setTab("appearance")}
             className={`flex shrink-0 items-center gap-2 whitespace-nowrap rounded-md px-2.5 py-1.5 text-left text-xs transition-colors @xl:mx-1.5 ${
               tab === "appearance"
@@ -365,6 +389,7 @@ function Settings({ onClose }: SettingsProps) {
           {tab === "engine" && <EngineTab />}
           {tab === "behavior" && <BehaviorTab />}
           {tab === "connection" && <ConnectionTab />}
+          {tab === "diagnostics" && <DiagnosticsTab />}
           {tab === "appearance" && <AppearanceTab />}
           {tab === "privacy" && <PrivacyTab />}
           {tab === "about" && <AboutTab appVersion={appVersion} />}

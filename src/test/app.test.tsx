@@ -337,6 +337,24 @@ describe("User journeys", () => {
     );
   });
 
+  it("shows live diagnostics for the engine, Studio, index and Blender", async () => {
+    const client = createClient();
+    const queryClient = createQueryClient();
+    seedReadyState(queryClient, {});
+
+    render(<TestApp client={client} queryClient={queryClient} />);
+
+    fireEvent.click(await screen.findByText("Settings"));
+    fireEvent.click(await screen.findByRole("button", { name: "Diagnostics" }));
+
+    expect(await screen.findByText("AI engine")).toBeVisible();
+    expect(screen.getByText("Roblox Studio")).toBeVisible();
+    expect(screen.getByText("Project index")).toBeVisible();
+    expect(screen.getByText("Blender")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Copy support bundle" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Refresh" })).toBeVisible();
+  });
+
   it("guides the user until Roblox Studio connects", async () => {
     const client = createClient();
     const studioStatus = vi
