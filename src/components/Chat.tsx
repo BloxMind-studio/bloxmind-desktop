@@ -24,6 +24,7 @@ import { useStudioConnection } from "@/hooks/useStudioConnection";
 import { analyticsProperties, POSTHOG_PROJECT_TOKEN } from "@/lib/analytics";
 import { desktop } from "@/lib/desktop";
 import { setChatOnScreen, setSessionOpener } from "@/lib/sessionNotifications";
+import { readSettingsOpen, writeSettingsOpen } from "@/lib/uiState";
 import { useActiveSession } from "@/providers/ActiveSessionProvider";
 import { useExplorerReference } from "@/providers/ExplorerReferenceProvider";
 import { SIDE_PANEL_EXIT_MS, useOpenCodeClient } from "@/providers/OpenCodeClientProvider";
@@ -155,7 +156,12 @@ function Chat() {
 
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [explorerCollapsed, setExplorerCollapsed] = useState(false);
-  const [showSettings, setShowSettings] = useState(false);
+  // Reopen where the user left off: if Settings was open when the app closed, it opens again
+  // (on the same tab — see Settings). First-run setup still takes precedence in the render below.
+  const [showSettings, setShowSettings] = useState(() => readSettingsOpen());
+  useEffect(() => {
+    writeSettingsOpen(showSettings);
+  }, [showSettings]);
   const [showStudioSetup, setShowStudioSetup] = useState(false);
   const [pickerRequest, setPickerRequest] = useState(0);
   const [showPlaytest, setShowPlaytest] = useState(false);

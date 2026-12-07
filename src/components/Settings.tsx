@@ -33,6 +33,7 @@ import {
   unremovableSourceLabel,
 } from "@/lib/providerAuth";
 import { checkModels, checkPreference, type ProviderCheckResult } from "@/lib/providerCheck";
+import { readSettingsTab, writeSettingsTab } from "@/lib/uiState";
 import { useActiveSession } from "@/providers/ActiveSessionProvider";
 import { usePreferences } from "@/providers/PreferencesProvider";
 import type { ModelInfo, ProviderInfo } from "@/types";
@@ -68,25 +69,32 @@ const TECHNOLOGIES = [
   },
 ];
 
-type SettingsTab =
-  | "general"
-  | "notifications"
-  | "providers"
-  | "threeD"
-  | "engine"
-  | "behavior"
-  | "connection"
-  | "diagnostics"
-  | "appearance"
-  | "privacy"
-  | "about";
+const SETTINGS_TABS = [
+  "general",
+  "notifications",
+  "providers",
+  "threeD",
+  "engine",
+  "behavior",
+  "connection",
+  "diagnostics",
+  "appearance",
+  "privacy",
+  "about",
+] as const;
+
+type SettingsTab = (typeof SETTINGS_TABS)[number];
 
 interface SettingsProps {
   onClose: () => void;
 }
 
 function Settings({ onClose }: SettingsProps) {
-  const [tab, setTab] = useState<SettingsTab>("providers");
+  // Reopen on the tab that was open last time (same session or after a restart).
+  const [tab, setTab] = useState<SettingsTab>(() => readSettingsTab(SETTINGS_TABS, "providers"));
+  useEffect(() => {
+    writeSettingsTab(tab);
+  }, [tab]);
   const [appVersion, setAppVersion] = useState<string | null>(null);
 
   useEffect(() => {

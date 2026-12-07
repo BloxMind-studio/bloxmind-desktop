@@ -355,6 +355,58 @@ describe("User journeys", () => {
     expect(screen.getByRole("button", { name: "Refresh" })).toBeVisible();
   });
 
+  it("reopens Settings on the tab that was open last time", async () => {
+    localStorage.setItem("bloxmind:ui:settings-tab", "diagnostics");
+    const client = createClient();
+    const queryClient = createQueryClient();
+    seedReadyState(queryClient, {});
+
+    render(<TestApp client={client} queryClient={queryClient} />);
+
+    fireEvent.click(await screen.findByText("Settings"));
+    // No tab click: Diagnostics was persisted from the previous run.
+    expect(await screen.findByText("Copy support bundle")).toBeVisible();
+  });
+
+  it("shows the routing decision on a Blender-routed user message", async () => {
+    const { rememberRoutingNote } = await import("@/lib/routingNotes");
+    const { route3DRequest } = await import("@/lib/toolRouting");
+    const raw = "# City\n\nBuild a detailed open-world city";
+    rememberRoutingNote("s1", raw, route3DRequest(raw, { blenderAvailable: true }));
+
+    const session = makeSession("s1", "Routing Session");
+    const time = { created: Date.now(), updated: Date.now() };
+    const client = createClient({
+      get: vi.fn().mockResolvedValue({ data: session }),
+      messages: vi.fn().mockResolvedValue({
+        data: [
+          {
+            info: { id: "msg_u", sessionID: "s1", role: "user", time },
+            parts: [
+              {
+                id: "part_u",
+                messageID: "msg_u",
+                sessionID: "s1",
+                type: "text",
+                text: "City\n\nBuild a detailed open-world city",
+                time,
+              },
+            ],
+          },
+        ],
+      }),
+    });
+    const queryClient = createQueryClient();
+    seedReadyState(queryClient, { sessions: [session] });
+
+    render(<TestApp client={client} queryClient={queryClient} />);
+    await act(async () => {
+      fireEvent.click(await screen.findByText("Routing Session"));
+    });
+
+    expect(await screen.findByText(/Blender modeling → export to Roblox Studio/)).toBeVisible();
+  });
+
   it("guides the user until Roblox Studio connects", async () => {
     const client = createClient();
     const studioStatus = vi

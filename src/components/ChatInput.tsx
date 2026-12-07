@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query";
 import posthog from "posthog-js/dist/module.full.no-external.js";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -20,9 +21,12 @@ import { modelAcceptsImages } from "@/lib/imageSupport";
 import { findModelInfo, formatTokens, modelSpecs, reasoningLabel } from "@/lib/modelSpecs";
 import { resolveVariantForModel } from "@/lib/modelVariant";
 import { needsStudio } from "@/lib/promptSuggestions";
+import { qk } from "@/lib/queryKeys";
+import { rememberRoutingNote } from "@/lib/routingNotes";
 import { playMessageSent } from "@/lib/soundEffects";
 import { splitModelKey } from "@/lib/splitModelKey";
 import { recordPromptSent } from "@/lib/starCallout";
+import { route3DRequest } from "@/lib/toolRouting";
 import { buildVerificationPrompt, VERIFICATION_OPTIONS } from "@/lib/verification";
 import { useActiveSession } from "@/providers/ActiveSessionProvider";
 import { useExplorerReference } from "@/providers/ExplorerReferenceProvider";
@@ -30,6 +34,7 @@ import { usePreferences } from "@/providers/PreferencesProvider";
 import { useProjectIndexContext } from "@/providers/ProjectIndexProvider";
 import { useStudioTargetOptional } from "@/providers/StudioTargetProvider";
 import type { ModelInfo } from "@/types";
+import type { BlenderToolsState } from "@/types/desktop";
 
 // ── Image attachment helpers ────────────────────────────────────────────
 
@@ -294,6 +299,7 @@ function ChatInput({
     setSelectedVariant,
     setVerificationLevel,
   } = usePreferences();
+  const queryClient = useQueryClient();
   const studioTarget = useStudioTargetOptional();
   const studioTargetReference = studioTarget?.promptReference ?? null;
   const sendBlock = studioTarget?.sendBlock ?? null;
@@ -738,6 +744,15 @@ function ChatInput({
     setAttachments([]);
     promptEditorRef.current?.clear();
     writeDraft(activeSessionId, "");
+    // Record the routing decision for Blender-first tasks so the chat can show it on the bubble.
+    const blenderState = queryClient.getQueryData<BlenderToolsState>(qk.blenderTools);
+    rememberRoutingNote(
+      activeSessionId ?? "",
+      trimmed,
+      route3DRequest(trimmed, {
+        blenderAvailable: blenderState ? blenderState.state === "ready" : true,
+      }),
+    );
     if (needsStudio(trimmed)) studioTarget?.noteRouted?.();
     playMessageSent();
     void recordPromptSent(

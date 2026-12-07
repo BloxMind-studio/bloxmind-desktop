@@ -20,7 +20,7 @@ const MODELING =
 const COMPLEX =
   /\b(large|detailed|complex|huge|massive|city|open[\s-]?world|castle|architecture)\b/i;
 const GAMEPLAY =
-  /\b(script|luau|currency|money|player[\s-]?data|datastore|gameplay|mechanic|interact(ion|ive)?|traffic[\s-]?light|door|remote|server|system)\b/i;
+  /\b(script|luau|currency|money|player[\s-]?data|datastore|gameplay|mechanic|interact(ion|ive)?|traffic[\s-]?lights?|doors?|remote|server|system)\b/i;
 const STUDIO_ONLY = /\b(currency|player[\s-]?data|datastore|remote|server|script|luau|system)\b/i;
 
 const BLENDER_FIRST_PLAN = [

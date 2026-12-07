@@ -119,6 +119,7 @@ import {
 } from "@/lib/modelError";
 import { modelLinksIn } from "@/lib/modelLinks";
 import { qk } from "@/lib/queryKeys";
+import { routingNoteFor } from "@/lib/routingNotes";
 import { playResponseReady } from "@/lib/soundEffects";
 import type { MessagesCache } from "@/lib/sseDispatch";
 import { baseToolName } from "@/lib/toolName";
@@ -1772,8 +1773,30 @@ const UserPartsView = memo(
     // sized for a single unwrapped line of every image at once — that made the
     // card far wider than its content and left a large empty area under the
     // last row of wrapped thumbnails.
+    const routingNote = routingNoteFor(sessionID, textParts.map((part) => part.text).join("\n"));
     return (
       <div className="select-text text-[13px] leading-relaxed">
+        {routingNote ? (
+          <div
+            className="mb-1.5 flex items-center gap-1.5 text-[10px] font-medium opacity-80"
+            title={routingNote.reason}
+          >
+            <svg
+              width="11"
+              height="11"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" />
+            </svg>
+            {routingNote.label}
+          </div>
+        ) : null}
         {fileParts.length > 0 && (
           <div className="mb-1.5 flex max-w-[354px] flex-wrap gap-1.5">
             {fileParts.map((p, i) => (
