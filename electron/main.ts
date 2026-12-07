@@ -90,6 +90,7 @@ import { syncExplorerTree } from "./explorerTree";
 import { channels } from "./channels";
 import { createSystemNotifier, notificationSettingsUrl } from "./systemNotifications";
 import { makeOpenCodeLayer, OpenCode } from "./services/OpenCode";
+import { type EngineRuntime, OpenCodeSupervisor } from "./services/openCodeSupervisor";
 import {
   GeneratedProgramRuntime,
   GeneratedProgramRuntimeLive,
@@ -259,8 +260,8 @@ const blenderServerConfig = (): McpServerConfig => {
   };
 };
 
-const openCodeRuntime = ManagedRuntime.make(
-  Layer.merge(
+/** The engine and the services that share its lifetime (broker, checkpoints, programs). */
+const mainEngineLayer = Layer.merge(
     Layer.merge(
       makeOpenCodeLayer({
         binaryCacheDirectory: openCodeBinaryDirectory,
@@ -294,8 +295,64 @@ const openCodeRuntime = ManagedRuntime.make(
       }),
     ),
     GeneratedProgramRuntimeLive.pipe(Layer.provide(studioMcpBrokerLayer)),
-  ).pipe(Layer.provideMerge(studioMcpBrokerLayer)),
-);
+).pipe(Layer.provideMerge(studioMcpBrokerLayer));
+
+type MainEngineServices = Layer.Layer.Success<typeof mainEngineLayer>;
+
+type MainEngineRuntime = EngineRuntime & {
+  run: <A, E>(effect: Effect.Effect<A, E, MainEngineServices>) => Promise<A>;
+};
+
+/** Set by every runtime the supervisor creates, so IPC handlers always reach the live engine. */
+let activeRuntime: MainEngineRuntime | null = null;
+
+const createOpenCodeRuntime = async (): Promise<MainEngineRuntime> => {
+  const runtime = ManagedRuntime.make(mainEngineLayer);
+  // Building the layer starts and health-checks the engine, exactly as the first IPC call used to.
+  const service = await runtime.runPromise(OpenCode);
+  const handle: MainEngineRuntime = {
+    run: (effect) => runtime.runPromise(effect),
+    info: () => runtime.runPromise(service.info),
+    onExit: (listener) => service.onExit(listener),
+    dispose: () => runtime.dispose(),
+  };
+  activeRuntime = handle;
+  return handle;
+};
+
+/**
+ * The runtime IPC handlers run against. Building it on first use keeps the previous behaviour
+ * (the engine starts when something first needs it) while making every later call follow a
+ * restarted engine instead of holding a disposed one.
+ */
+function currentRuntime(): MainEngineRuntime {
+  return {
+    run: async <A, E>(effect: Effect.Effect<A, E, MainEngineServices>) => {
+      if (!activeRuntime) await engineSupervisor.info();
+      const runtime = activeRuntime;
+      if (!runtime) throw new Error("The OpenCode engine is not running");
+      return runtime.run(effect);
+    },
+    info: () => engineSupervisor.info(),
+    onExit: (listener) => {
+      if (!activeRuntime) throw new Error("The OpenCode engine has not started yet");
+      return activeRuntime.onExit(listener);
+    },
+    dispose: () => engineSupervisor.dispose(),
+  };
+}
+
+/**
+ * Watches the engine's process and restarts it after an unexpected exit, a bounded number of
+ * times. Restarts are deliberately visible in the log: each one costs a few seconds of the app
+ * being unable to answer, and a crash loop should be diagnosable from the log alone.
+ */
+const engineSupervisor = new OpenCodeSupervisor(createOpenCodeRuntime, {
+  onRestart: ({ attempt, delayMs }) =>
+    console.warn(`[opencode] engine stopped unexpectedly; restart ${attempt} in ${delayMs}ms`),
+  onGiveUp: (error) => reportMainError("opencode_restart", error),
+});
+
 
 // Published BloxMind programs: downloaded, signature-checked and cached here so a
 // Roblox Studio MCP change can be fixed without an app release.
@@ -456,7 +513,7 @@ const StudioKeySchema = Schema.String.pipe(Schema.minLength(1), Schema.maxLength
 
 /** Runs a read against Studio through the broker, keeping Studio's error text for the renderer. */
 const queryStudio = <A>(query: (callTool: CallStudioTool) => Promise<A>) =>
-  openCodeRuntime.runPromise(
+  currentRuntime().run(
     Effect.gen(function* () {
       const broker = yield* StudioMcpBroker;
       return yield* Effect.tryPromise({
@@ -481,8 +538,8 @@ const sweepStaleProcessesEffect = Effect.tryPromise(() => sweepStaleProcesses())
       ? Effect.logDebug("[startup-sweep] skipped (non-Windows platform)")
       : Effect.logInfo(
           `[startup-sweep] stale processes killed=${report.killed.length} failed=${report.failed.length}` +
-            ` skippedLiveParent=${report.skippedLiveParent}` +
-            (report.fallback ? " (name-based fallback: parent discovery failed)" : "") +
+            ` skippedLiveParent=${report.skippedLiveParent} skippedUnknownParent=${report.skippedUnknownParent}` +
+            (report.fallback ? " (parent discovery failed; nothing killed)" : "") +
             (report.killed.length > 0
               ? ` (${report.killed.map((entry) => `${entry.image}#${entry.pid}`).join(", ")})`
               : ""),
@@ -501,7 +558,7 @@ const sweepStaleProcessesEffect = Effect.tryPromise(() => sweepStaleProcesses())
 const disposeOpenCodeRuntimeBounded = Effect.tryPromise({
   try: () =>
     Promise.race([
-      openCodeRuntime.dispose().then(() => "disposed" as const),
+      engineSupervisor.dispose().then(() => "disposed" as const),
       new Promise<"timeout">((resolve) => {
         const timer = setTimeout(() => resolve("timeout"), OPENCODE_DISPOSE_TIMEOUT_MS);
         timer.unref?.();
@@ -523,7 +580,7 @@ const disposeOpenCodeRuntimeBounded = Effect.tryPromise({
 const registerIpcHandlers = Effect.sync(() => {
   ipcMain.on(channels.mainErrorReady, (event) => mainErrorReporter.attach(event.sender));
   safeIpcHandle(channels.compileExplorerProgram, (_event, input: unknown) =>
-    openCodeRuntime.runPromise(
+    currentRuntime().run(
       Effect.gen(function* () {
         const program = yield* Schema.decodeUnknown(ExplorerProgramEnvelopeSchema)(input);
         const runtime = yield* GeneratedProgramRuntime;
@@ -576,7 +633,7 @@ const registerIpcHandlers = Effect.sync(() => {
     }),
   );
   safeIpcHandle(channels.editExplorerObject, (_event, studioId: unknown, input: unknown) =>
-    openCodeRuntime.runPromise(
+    currentRuntime().run(
       Effect.gen(function* () {
         const studio = yield* Schema.decodeUnknown(StudioKeySchema)(studioId).pipe(
           Effect.mapError(
@@ -606,20 +663,20 @@ const registerIpcHandlers = Effect.sync(() => {
     ),
   );
   safeIpcHandle(channels.listExplorerProgramTools, () =>
-    openCodeRuntime.runPromise(
+    currentRuntime().run(
       GeneratedProgramRuntime.pipe(
         Effect.flatMap((runtime) => runtime.allowedTools("explorer-snapshot")),
       ),
     ),
   );
   safeIpcHandle(channels.getOpenCodeInfo, () =>
-    openCodeRuntime.runPromise(
+    currentRuntime().run(
       OpenCode.pipe(Effect.flatMap((service) => service.info)),
     ),
   );
   safeIpcHandle(channels.getOpenCodeInstallFolder, () => openCodeBinaryDirectory);
   safeIpcHandle(channels.getStudioMcpStatus, () =>
-    openCodeRuntime.runPromise(StudioMcpBroker.pipe(Effect.flatMap((broker) => broker.status))),
+    currentRuntime().run(StudioMcpBroker.pipe(Effect.flatMap((broker) => broker.status))),
   );
   safeIpcHandle(channels.getVersion, () => runMain(Effect.sync(() => app.getVersion())));
   safeIpcHandle(channels.getInstructionFiles, () =>
@@ -639,7 +696,7 @@ const registerIpcHandlers = Effect.sync(() => {
   safeIpcHandle(channels.loadConfig, () => runMain(loadConfig));
   safeIpcHandle(channels.patchConfig, (_event, patch: unknown) => runMain(patchConfig(patch)));
   safeIpcHandle(channels.installStudioTargetPrograms, (_event, input: unknown) =>
-    openCodeRuntime.runPromise(
+    currentRuntime().run(
       Effect.gen(function* () {
         const envelopes = yield* Schema.decodeUnknown(StudioTargetProgramEnvelopesSchema)(input);
         yield* requireContract(envelopes.discovery.contract, "studio-target-discovery");
@@ -657,7 +714,7 @@ const registerIpcHandlers = Effect.sync(() => {
     ),
   );
   safeIpcHandle(channels.discoverStudioTargets, (_event, input: unknown) =>
-    openCodeRuntime.runPromise(
+    currentRuntime().run(
       Effect.gen(function* () {
         yield* Effect.logInfo("[studio-target] discovery requested");
         const programs = yield* Schema.decodeUnknown(StudioTargetProgramsSchema)(input);
@@ -673,7 +730,7 @@ const registerIpcHandlers = Effect.sync(() => {
     ),
   );
   safeIpcHandle(channels.selectStudioTarget, (_event, input: unknown, targetKey: unknown) =>
-    openCodeRuntime.runPromise(
+    currentRuntime().run(
       Effect.gen(function* () {
         const programs = yield* Schema.decodeUnknown(StudioTargetProgramsSchema)(input);
         const key = yield* Schema.decodeUnknown(Schema.String.pipe(Schema.minLength(1), Schema.maxLength(512)))(targetKey);
@@ -736,7 +793,7 @@ const registerIpcHandlers = Effect.sync(() => {
   );
   safeIpcHandle(channels.invokeExplorerProgram,
     (_event, input: unknown, studioIdInput: unknown) =>
-      openCodeRuntime.runPromise(
+      currentRuntime().run(
         Effect.gen(function* () {
           const artifact = yield* Schema.decodeUnknown(GeneratedProgramArtifactSchema)(input);
           const studioId = yield* Schema.decodeUnknown(
@@ -774,7 +831,7 @@ const registerIpcHandlers = Effect.sync(() => {
       ),
   );
   safeIpcHandle(channels.compileProjectIndexProgram, (_event, input: unknown) =>
-    openCodeRuntime.runPromise(
+    currentRuntime().run(
       Effect.gen(function* () {
         const program = yield* Schema.decodeUnknown(ProjectIndexProgramEnvelopeSchema)(input);
         const runtime = yield* GeneratedProgramRuntime;
@@ -784,7 +841,7 @@ const registerIpcHandlers = Effect.sync(() => {
   );
   safeIpcHandle(channels.invokeProjectIndexProgram,
     (_event, input: unknown, studioIdInput: unknown, previousInput: unknown) =>
-      openCodeRuntime.runPromise(
+      currentRuntime().run(
         Effect.gen(function* () {
           const artifact = yield* Schema.decodeUnknown(GeneratedProgramArtifactSchema)(input);
           const studioId = yield* Schema.decodeUnknown(
@@ -1027,7 +1084,7 @@ const registerIpcHandlers = Effect.sync(() => {
   const SessionIdSchema = Schema.String.pipe(Schema.minLength(1), Schema.maxLength(256));
   const CheckpointIdSchema = Schema.String.pipe(Schema.minLength(1), Schema.maxLength(256));
   safeIpcHandle(channels.checkpointCapture, (_event, input: unknown) =>
-    openCodeRuntime.runPromise(
+    currentRuntime().run(
       Effect.gen(function* () {
         const context = yield* Schema.decodeUnknown(CaptureContextSchema)(input);
         const service = yield* CheckpointServiceTag;
@@ -1045,7 +1102,7 @@ const registerIpcHandlers = Effect.sync(() => {
     ),
   );
   safeIpcHandle(channels.checkpointRestore, (_event, input: unknown) =>
-    openCodeRuntime.runPromise(
+    currentRuntime().run(
       Effect.gen(function* () {
         const restoreInput = yield* Schema.decodeUnknown(CheckpointRestoreInputSchema)(input);
         const service = yield* CheckpointServiceTag;
@@ -1063,7 +1120,7 @@ const registerIpcHandlers = Effect.sync(() => {
     ),
   );
   safeIpcHandle(channels.checkpointPreview, (_event, checkpointId: unknown, sessionId: unknown) =>
-    openCodeRuntime.runPromise(
+    currentRuntime().run(
       Effect.gen(function* () {
         const id = yield* Schema.decodeUnknown(CheckpointIdSchema)(checkpointId);
         const sid = yield* Schema.decodeUnknown(SessionIdSchema)(sessionId);
@@ -1082,7 +1139,7 @@ const registerIpcHandlers = Effect.sync(() => {
     ),
   );
   safeIpcHandle(channels.checkpointChanged, (_event, checkpointId: unknown, sessionId: unknown) =>
-    openCodeRuntime.runPromise(
+    currentRuntime().run(
       Effect.gen(function* () {
         const id = yield* Schema.decodeUnknown(CheckpointIdSchema)(checkpointId);
         const sid = yield* Schema.decodeUnknown(SessionIdSchema)(sessionId);
@@ -1092,7 +1149,7 @@ const registerIpcHandlers = Effect.sync(() => {
     ),
   );
   safeIpcHandle(channels.checkpointList, (_event, sessionId: unknown) =>
-    openCodeRuntime.runPromise(
+    currentRuntime().run(
       Effect.gen(function* () {
         const sid = yield* Schema.decodeUnknown(SessionIdSchema)(sessionId);
         const service = yield* CheckpointServiceTag;
@@ -1106,7 +1163,7 @@ const registerIpcHandlers = Effect.sync(() => {
     ),
   );
   safeIpcHandle(channels.checkpointValidate, () =>
-    openCodeRuntime.runPromise(
+    currentRuntime().run(
       Effect.gen(function* () {
         const service = yield* CheckpointServiceTag;
         return yield* service.validate().pipe(

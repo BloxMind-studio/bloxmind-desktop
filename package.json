@@ -19,22 +19,24 @@
     "url": "https://github.com/BloxMind-studio/bloxmind-desktop.git"
   },
   "scripts": {
-    "dev": "node scripts/dev.mjs",
-    "build": "tsc && vite build",
+    "dev": "pnpm build:bridge && node scripts/dev.mjs",
+    "build": "pnpm build:bridge && tsc && vite build",
     "package": "pnpm build && electron-builder",
     "preview": "vite preview",
     "lint": "biome check src/",
     "lint:fix": "biome check --write src/",
-    "test": "vitest run && pnpm test:release",
+    "test": "pnpm build:bridge && vitest run && pnpm test:release",
     "test:release": "node --test scripts/*.test.ts",
     "test:watch": "vitest",
     "check:opencode-pin": "cross-env OPENCODE_PIN_CHECK=1 vitest run src/test/opencodePinnedRelease.test.ts",
     "test:coverage": "vitest run --coverage",
     "test:e2e": "playwright test",
-    "typecheck": "tsc --noEmit && tsc -p electron/tsconfig.json --noEmit && tsc -p scripts/tsconfig.json --noEmit && tsc -p scripts/bloxmind-programs/tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit",
-    "bloxmind-programs": "jiti scripts/bloxmind-programs/cli.ts"
+    "typecheck": "pnpm build:bridge && tsc --noEmit && tsc -p electron/tsconfig.json --noEmit && tsc -p scripts/tsconfig.json --noEmit && tsc -p scripts/bloxmind-programs/tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit",
+    "bloxmind-programs": "jiti scripts/bloxmind-programs/cli.ts",
+    "build:bridge": "pnpm --dir packages/studio-bridge build"
   },
   "dependencies": {
+    "@bloxmind/studio-bridge": "workspace:*",
     "@lexical/react": "^0.48.0",
     "@modelcontextprotocol/sdk": "1.32.2",
     "@opencode-ai/sdk": "^1.19.5",

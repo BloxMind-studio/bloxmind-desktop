@@ -33,22 +33,37 @@ Chat input
 
 ## Canonical map and derivation
 
-| Concern | Canonical file | Derived copies |
+| Concern | Canonical file | Imported by |
 |---|---|---|
-| Studio broker | `bloxmind-desktop/electron/services/StudioMcpBroker.ts` | `bloxmind-mcp-server/src/StudioMcpBroker.ts` |
-| Studio helper discovery | `bloxmind-desktop/electron/studioMcpHelper.ts` | `bloxmind-mcp-server/src/studioMcpHelper.ts` |
-| Workspace folder prep | `bloxmind-desktop/electron/workspaceFolders.ts` | `bloxmind-mcp-server/src/workspaceFolders.ts` |
-| OpenCode lifecycle | `bloxmind-desktop/electron/services/OpenCode*.ts` | — (Core Engine no longer contains one) |
+| Studio broker, helper discovery, workspace folders | `bloxmind-desktop/packages/studio-bridge/src/*` | desktop (via its Effect adapter) and `bloxmind-mcp-server` (via re-exports) |
+| Desktop Effect adapter (IPC-facing services) | `bloxmind-desktop/electron/services/StudioMcpBroker.ts` | `electron/main.ts`, `OpenCode.ts`, `GeneratedProgramRuntime.ts` |
+| OpenCode lifecycle | `bloxmind-desktop/electron/services/OpenCode*.ts` | — |
 | OpenCode config schema | `bloxmind-desktop/electron/opencodeConfig.ts` (OC2) | — |
-| Checkpoints / program runtime | `bloxmind-desktop/electron/services/*` | — (Core Engine copies removed) |
+| Checkpoints / program runtime | `bloxmind-desktop/electron/services/*` | — |
 
-Derived files carry a `Derived from …` header. When the desktop changes a
-security guard, the standalone copy must change with it; the standalone package's
-tests assert the guards independently (token, Host, body cap, session cap).
+### The shared package
 
-**Target (Phase 2):** extract `packages/studio-bridge` and `packages/engine-runtime`
-into a pnpm workspace and make both the desktop and the CLI import one
-implementation, eliminating derivation entirely.
+`packages/studio-bridge` is a pnpm workspace package (`@bloxmind/studio-bridge`)
+with one framework-free implementation of the broker and the Studio helper
+lookup. It owns every security guard: per-launch bearer token, loopback bind,
+DNS-rebinding `Host` check, 4 MB body cap, 32-session cap, and refusing sessions
+until Studio's helper is reachable.
+
+- **Desktop** depends on it with `workspace:*` and keeps
+  `electron/services/StudioMcpBroker.ts` as a thin **Effect** adapter: the
+  `StudioMcpBroker` tag, the startup retry `Schedule`, the tagged errors and the
+  IPC/status surface the renderer and its tests already use. Behaviour and the
+  public imports are unchanged; the adapter contains no broker logic.
+- **MCP server** depends on it with `file:../bloxmind-desktop/packages/studio-bridge`
+  and re-exports it from `src/StudioMcpBroker.ts`, `src/studioMcpHelper.ts`,
+  `src/workspaceFolders.ts` and `src/types/studio.ts`, so its tests and CLI keep
+their import paths.
+- Both build the package first (`pnpm build:bridge`, also wired into
+  `dev`, `build`, `test` and `typecheck`), so the exported `dist/` is always
+  current.
+
+Cross-repository note: the MCP server needs the desktop checkout beside it. Its
+CI checks both repositories out side by side.
 
 ## Phase 1 changes (this repository)
 
@@ -59,6 +74,19 @@ implementation, eliminating derivation entirely.
   per-server `timeout` key could not be verified from the installed packages, and
   an unsupported key would break config validation. It requires a verification
   spike against a real engine before any change.
+
+## Phase 2 changes (this repository)
+
+- Added the `packages/studio-bridge` workspace package and moved the broker,
+  Studio helper discovery, workspace folder creation and helper command out of
+  `electron/` into it. The desktop now imports one implementation instead of
+  carrying a copy that could drift from the standalone server.
+- `electron/services/StudioMcpBroker.ts` is now an Effect adapter over the
+  package. Its exports, behaviour, IPC surface and startup schedule are
+  unchanged, and the app's existing tests were not modified.
+- `electron/studioMcpHelper.ts`, `electron/workspaceFolders.ts` and the Studio
+  command helpers in `electron/opencodeConfig.ts` are re-exports, so every
+  existing import path still resolves.
 
 ## Non-goals
 

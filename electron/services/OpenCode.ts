@@ -253,6 +253,11 @@ export interface OpenCodeOptions {
 
 export interface OpenCodeService {
   readonly info: Effect.Effect<OpenCodeInfo, OpenCodeError>;
+  /**
+   * Registers a listener for the engine process exiting on its own. Returns an unsubscribe.
+   * A caller that is shutting the engine down removes it first, so only unexpected exits arrive.
+   */
+  readonly onExit: (listener: () => void) => () => void;
 }
 
 export class OpenCode extends Context.Tag("@BloxMind/OpenCode")<OpenCode, OpenCodeService>() {}
@@ -893,6 +898,11 @@ export function makeOpenCodeLayer(options: OpenCodeOptions) {
             workspace: resource.workspace,
           });
         }),
+        onExit: (listener) => {
+          const child = resource.child;
+          child.once("exit", listener);
+          return () => child.off("exit", listener);
+        },
       } satisfies OpenCodeService;
     }),
   );

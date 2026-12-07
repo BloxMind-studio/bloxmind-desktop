@@ -12,13 +12,16 @@ import { execFile } from "node:child_process";
  * parent is still alive (e.g. an opencode binary the user started
  * manually) are skipped and reported via `skippedLiveParent`.
  *
- * Strictly best-effort: if parent discovery fails (PowerShell error, empty
- * or unparseable output, or the live-PID lookup fails), the sweep falls
- * back to the previous name-based kill and flags the report with
- * `fallback: true` so the caller can log it. The sweep never throws and
- * must never block or crash app startup — every external command runs with
- * a hard timeout, and kills use `taskkill /F /T` to take down entire
- * process trees. Non-Windows platforms are a graceful no-op.
+ * Strictly best-effort: when parent discovery fails (PowerShell error, empty
+ * or unparseable output, or the live-PID lookup fails), nothing is killed.
+ * The report says `fallback: true` and counts the candidates in
+ * `skippedUnknownParent`. Killing by name alone is not safe: an
+ * `opencode.exe` whose parent we cannot see may be a live BloxMind session or
+ * one the user started themselves, and taking it down loses their work. The
+ * sweep never throws and must never block or crash app startup — every
+ * external command runs with a hard timeout, and kills use `taskkill /F /T`
+ * only for processes confirmed to be orphaned. Non-Windows platforms are a
+ * graceful no-op.
  */
 
 /** Process image names swept on Windows. */
@@ -45,7 +48,9 @@ export interface SweepReport {
   readonly failed: readonly SweepFailed[];
   /** Candidates skipped because their parent process is still alive. */
   readonly skippedLiveParent: number;
-  /** True when parent discovery failed and the name-based kill was used. */
+  /** Candidates left alone because their parent could not be determined. */
+  readonly skippedUnknownParent: number;
+  /** True when parent discovery failed, so nothing could be proven orphaned. */
   readonly fallback: boolean;
 }
 
@@ -129,7 +134,14 @@ export async function sweepStaleProcesses(
   const failed: SweepFailed[] = [];
 
   if (platform !== "win32") {
-    return { skipped: true, killed, failed, skippedLiveParent: 0, fallback: false };
+    return {
+      skipped: true,
+      killed,
+      failed,
+      skippedLiveParent: 0,
+      skippedUnknownParent: 0,
+      fallback: false,
+    };
   }
 
   // ── 1. Collect name-matched candidates ────────────────────────────────
@@ -149,7 +161,14 @@ export async function sweepStaleProcesses(
   }
 
   if (candidates.length === 0) {
-    return { skipped: false, killed, failed, skippedLiveParent: 0, fallback: false };
+    return {
+      skipped: false,
+      killed,
+      failed,
+      skippedLiveParent: 0,
+      skippedUnknownParent: 0,
+      fallback: false,
+    };
   }
 
   // ── 2. Scope by parent liveness (best-effort) ─────────────────────────
@@ -169,10 +188,14 @@ export async function sweepStaleProcesses(
   const live = parents !== null && parents.size > 0 ? await listLivePids(run) : null;
 
   let skippedLiveParent = 0;
+  let skippedUnknownParent = 0;
   let fallback = false;
   if (parents === null || parents.size === 0 || live === null) {
-    // Parent discovery failed — fall back to the name-based kill.
+    // Without a trustworthy parent map, an "orphan" cannot be told from an
+    // engine that is in use. Leave every candidate running and say so.
     fallback = true;
+    skippedUnknownParent = candidates.length;
+    candidates = [];
   } else {
     const orphans: SweepKilled[] = [];
     for (const candidate of candidates) {
@@ -188,6 +211,8 @@ export async function sweepStaleProcesses(
   }
 
   // ── 3. Kill orphans (with process trees) ──────────────────────────────
+  // Only PIDs whose parent was confirmed dead reach here. Kill them with their children, so a
+  // helper's own subprocesses cannot be left dangling.
   for (const { image, pid } of candidates) {
     try {
       await run("taskkill", ["/F", "/T", "/PID", String(pid)]);
@@ -197,5 +222,12 @@ export async function sweepStaleProcesses(
     }
   }
 
-  return { skipped: false, killed, failed, skippedLiveParent, fallback };
+  return {
+    skipped: false,
+    killed,
+    failed,
+    skippedLiveParent,
+    skippedUnknownParent,
+    fallback,
+  };
 }

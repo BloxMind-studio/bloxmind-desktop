@@ -15,6 +15,9 @@ importers:
 
   .:
     dependencies:
+      '@bloxmind/studio-bridge':
+        specifier: workspace:*
+        version: link:packages/studio-bridge
       '@lexical/react':
         specifier: ^0.48.0
         version: 0.48.0(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(typescript@7.0.2)(yjs@13.6.31)
@@ -166,6 +169,12 @@ importers:
       vitest:
         specifier: ^5.1.0
         version: 5.1.0(@types/node@25.9.9)(@vitest/coverage-v8@5.1.0)(jsdom@29.1.1(@noble/hashes@1.8.0))(msw@2.15.0(@types/node@25.9.9)(typescript@7.0.2))(vite@8.3.6(@types/node@25.9.9)(jiti@2.7.0))
+
+  packages/studio-bridge:
+    dependencies:
+      '@modelcontextprotocol/sdk':
+        specifier: ^1.26.0
+        version: 1.32.2(supports-color@7.2.0)(zod@4.6.7)
 
 packages:
 

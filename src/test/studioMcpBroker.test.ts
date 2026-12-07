@@ -131,7 +131,11 @@ describe("Studio MCP broker", () => {
     await expect(
       client.callTool({ name: "inspect_place", arguments: { depth: 3 } }),
     ).resolves.toMatchObject({ content: [{ type: "text", text: "ok" }] });
-    expect(upstream.callTool).toHaveBeenCalledWith("inspect_place", { depth: 3 });
+    expect(upstream.callTool).toHaveBeenCalledWith(
+      "inspect_place",
+      { depth: 3 },
+      expect.anything(),
+    );
   });
 
   it("exposes an agent tool that opens the app's Blender", async () => {
@@ -183,14 +187,16 @@ describe("Studio MCP broker", () => {
       }),
     ]);
 
-    expect(upstream.callTool).toHaveBeenCalledWith("inspect_place", {
-      studio_id: "studio-one",
-      depth: 2,
-    });
-    expect(upstream.callTool).toHaveBeenCalledWith("inspect_place", {
-      studio_id: "studio-two",
-      depth: 4,
-    });
+    expect(upstream.callTool).toHaveBeenCalledWith(
+      "inspect_place",
+      { studio_id: "studio-one", depth: 2 },
+      expect.anything(),
+    );
+    expect(upstream.callTool).toHaveBeenCalledWith(
+      "inspect_place",
+      { studio_id: "studio-two", depth: 4 },
+      expect.anything(),
+    );
   });
 
   it("closes the single upstream Studio client", async () => {

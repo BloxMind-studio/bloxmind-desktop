@@ -55,6 +55,18 @@ export function getInstallFailureReason(technicalDetail: string): string | null 
 
 const DEFAULT_ENGINE_PROGRESS: OpenCodeStartupProgress = { phase: "checking" };
 
+/**
+ * Whether the engine that just answered is a different process than the one we hold.
+ * Port and credentials are both per-process: a restart can even reuse the port, so a
+ * comparison on the port alone would keep the client pointed at a dead process.
+ */
+export function isDifferentEngine(
+  current: { port: number; authorization: string },
+  next: { port: number; authorization: string },
+): boolean {
+  return current.port !== next.port || current.authorization !== next.authorization;
+}
+
 const STARTUP_COPY: Record<Exclude<StartupPhase, "engine">, StartupPresentation> = {
   connection: {
     message: "Connecting the dots",
@@ -280,6 +292,9 @@ export function OpenCodeClientProvider({
   const [installFolder, setInstallFolder] = useState<string | null>(null);
 
   const sseAbortRef = useRef<AbortController | null>(null);
+  // What the current client is connected to. The supervisor can replace the engine
+  // underneath us, and the client has to follow it to the new port.
+  const engineRef = useRef<{ port: number; authorization: string; workspace: string } | null>(null);
 
   // Get port from Electron, wait for the server, then create the client.
   useEffect(() => {
@@ -345,6 +360,7 @@ export function OpenCodeClientProvider({
         await prefetchServerState(newClient, queryClient);
         if (cancelled) return;
 
+        engineRef.current = { authorization, port: ocPort, workspace };
         setPort(ocPort);
         setClient(newClient);
         setReady(true);
@@ -436,12 +452,51 @@ export function OpenCodeClientProvider({
       }
     }
 
+    /**
+     * Points the app at the engine the desktop is actually running now, if it changed.
+     * The restarted engine reopens the same conversations, so the UI keeps its cache and
+     * simply refetches against the new process. Returns true when the client was replaced;
+     * the provider then recreates this effect for the new client instead of resubscribing
+     * with one that can never succeed.
+     */
+    async function adoptReplacementEngine(): Promise<boolean> {
+      const current = engineRef.current;
+      if (!current) return false;
+      let info: Awaited<ReturnType<typeof desktop.getOpenCodeInfo>>;
+      try {
+        info = await desktop.getOpenCodeInfo();
+      } catch {
+        // Restart still in progress or the budget is spent; keep retrying on the old client.
+        return false;
+      }
+      if (!isDifferentEngine(current, info)) return false;
+      const next = createOpencodeClient({
+        baseUrl: `http://127.0.0.1:${info.port}`,
+        directory: info.workspace,
+        headers: { Authorization: info.authorization },
+      });
+      engineRef.current = {
+        authorization: info.authorization,
+        port: info.port,
+        workspace: info.workspace,
+      };
+      setPort(info.port);
+      setClient(next);
+      return true;
+    }
+
     function scheduleReconnect() {
       clearTimeout(reconnectTimer);
       const backoff = Math.min(sseReconnectDelay * 2 ** Math.min(consecutiveFailures, 5), 30_000);
       const delay = consecutiveFailures === 0 ? sseReconnectDelay : backoff;
       reconnectTimer = setTimeout(() => {
-        if (!abortController.signal.aborted) void subscribe();
+        void (async () => {
+          if (abortController.signal.aborted) return;
+          // A crashed engine is restarted on a new port; reconnecting to the old one
+          // would fail forever and the conversation would look frozen.
+          if (consecutiveFailures > 0 && (await adoptReplacementEngine())) return;
+          if (!abortController.signal.aborted) void subscribe();
+        })();
       }, delay);
     }
 

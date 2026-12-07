@@ -7,6 +7,7 @@ import {
 import { BUILTIN_PROJECT_INDEX_PROGRAM } from "@/lib/builtinProjectPrograms";
 import { ExplorerSnapshotSchema } from "@/lib/explorer";
 import { ProjectSkeletonSchema } from "@/lib/projectIndex";
+import { StudioTargetDiscoverySchema } from "@/types/studioTarget";
 import {
   type CallTool,
   GeneratedProgramRuntimeError,
@@ -653,6 +654,24 @@ describe("GeneratedProgramRuntime", () => {
     expect(callTool).toHaveBeenNthCalledWith(1, "list_roblox_studios", {});
     expect(callTool).toHaveBeenNthCalledWith(2, "list_roblox_studios", {});
     expect(callTool).toHaveBeenNthCalledWith(3, "list_roblox_studios", {});
+  });
+
+  it("returns a valid empty discovery result when no Studio targets exist", async () => {
+    const callTool = vi.fn().mockResolvedValue({
+      content: [{ type: "text", text: JSON.stringify({ studios: [] }) }],
+    });
+    const runtime = startGeneratedProgramRuntime(callTool);
+    const artifact = await Effect.runPromise(
+      runtime.compile(BUILTIN_STUDIO_TARGET_PROGRAMS.discovery),
+    );
+
+    const discovery = await Effect.runPromise(runtime.invoke({ artifact, input: {} }));
+    // The IPC handler decodes this with StudioTargetDiscoverySchema, so an empty result must
+    // still match the regular schema rather than leaving `value` undefined.
+    const decoded = Schema.decodeUnknownSync(StudioTargetDiscoverySchema)(discovery.value);
+
+    expect(decoded).toEqual({ targets: [], selectedKey: null });
+    expect(callTool).toHaveBeenCalledWith("list_roblox_studios", {});
   });
 
   it("runs programs without access to the main process globals", async () => {
