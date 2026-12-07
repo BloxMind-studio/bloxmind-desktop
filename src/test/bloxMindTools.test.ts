@@ -1,0 +1,389 @@
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import {
+  BLOXMIND_TOOLS,
+  type BloxMindToolContext,
+  callBloxMindTool,
+  type StudioMcpBrokerResource,
+  type StudioMcpUpstream,
+  startStudioMcpBroker,
+} from "@bloxmind/studio-bridge";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+const text = (value: unknown): CallToolResult => ({
+  content: [
+    { type: "text" as const, text: typeof value === "string" ? value : JSON.stringify(value) },
+  ],
+});
+const error = (message: string): CallToolResult => ({ ...text(message), isError: true });
+
+function textOf(result: CallToolResult | null): string {
+  if (!result) throw new Error("the tool returned no result");
+  const part = result.content[0];
+  if (part?.type !== "text") throw new Error("the tool returned no text");
+  return part.text;
+}
+
+function bodyOf(result: CallToolResult | null): Record<string, unknown> {
+  return JSON.parse(textOf(result)) as Record<string, unknown>;
+}
+
+const STUDIO = "studio-1";
+const STUDIOS = text({ studios: [{ id: STUDIO, name: "Game (placeId: 123)" }] });
+
+interface FakeCall {
+  name: string;
+  args: Record<string, unknown>;
+}
+
+function context(
+  callTool: BloxMindToolContext["callTool"],
+  tools: Tool[] = [],
+): BloxMindToolContext {
+  return {
+    workspace: undefined,
+    callTool,
+    listTools: vi.fn().mockResolvedValue(tools),
+  };
+}
+
+/** The luau the fake kernel sees, so a test can assert on the direct fallback. */
+function isKernelStatus(code: string): boolean {
+  return code.includes('return "ready"') || code.includes('return "create"');
+}
+
+function kernelUpstream(options: { status?: CallToolResult; envelope?: unknown } = {}) {
+  const calls: FakeCall[] = [];
+  const callTool = vi.fn(async (name: string, args: Record<string, unknown>) => {
+    calls.push({ name, args });
+    if (name === "list_roblox_studios") return STUDIOS;
+    const code = String(args.code ?? "");
+    if (isKernelStatus(code)) return options.status ?? text("ready");
+    if (code.includes("loaded.run") || code.includes("loaded.reset")) {
+      return text(options.envelope ?? { ok: true, calls: 1, logs: [], result: 42 });
+    }
+    return text("direct");
+  });
+  return { calls, callTool };
+}
+
+const cleanups: Array<() => Promise<void>> = [];
+afterEach(async () => {
+  await Promise.all(cleanups.splice(0).map((cleanup) => cleanup()));
+});
+
+describe("bloxmind_luau", () => {
+  it("runs through the persistent kernel and preserves the returned object", async () => {
+    const upstream = kernelUpstream({
+      envelope: {
+        ok: true,
+        calls: 3,
+        logs: ["built 12 parts"],
+        result: { grid: { x: 4, z: 3 }, sample: "kept", [1]: "array" },
+      },
+    });
+
+    const result = await callBloxMindTool(
+      "bloxmind_luau",
+      { code: "city = build()", studio_id: "s1" },
+      context(upstream.callTool),
+    );
+
+    expect(result?.isError).toBeUndefined();
+    expect(bodyOf(result)).toMatchObject({
+      ok: true,
+      mode: "persistent",
+      calls: 3,
+      logs: ["built 12 parts"],
+      result: { grid: { x: 4, z: 3 }, sample: "kept" },
+    });
+    const run = upstream.calls.at(-1);
+    expect(run?.args.code).toContain('loaded.run("city = build()")');
+  });
+
+  it("reports the snippet line for a kernel error", async () => {
+    const upstream = kernelUpstream({
+      envelope: {
+        ok: false,
+        phase: "runtime",
+        error: "BloxMind:7: attempt to index nil with 'Part'",
+        logs: ["start"],
+      },
+    });
+
+    const result = await callBloxMindTool(
+      "bloxmind_luau",
+      { code: "build()", studio_id: "s2" },
+      context(upstream.callTool),
+    );
+
+    const body = bodyOf(result);
+    expect(body.ok).toBe(false);
+    expect(body.line).toBe(7);
+    expect(body.logs).toEqual(["start"]);
+  });
+
+  it("falls back to a fresh environment when the kernel cannot require a module", async () => {
+    const calls: FakeCall[] = [];
+    const callTool = vi.fn(async (name: string, args: Record<string, unknown>) => {
+      calls.push({ name, args });
+      if (name === "list_roblox_studios") return STUDIOS;
+      const code = String(args.code ?? "");
+      if (isKernelStatus(code)) {
+        return error(
+          "The current thread cannot require 'ModuleScript' (capability LoadUnownedAsset)",
+        );
+      }
+      return text("2");
+    });
+
+    const result = await callBloxMindTool(
+      "bloxmind_luau",
+      { code: "print(1 + 1)", studio_id: "s3" },
+      context(callTool),
+    );
+
+    const body = bodyOf(result);
+    expect(body).toMatchObject({ ok: true, mode: "stateless", result: 2 });
+    expect(String(body.note)).toContain("Persistent state is unavailable");
+    // The snippet itself was run exactly once, by the direct fallback.
+    expect(calls.filter((call) => String(call.args.code).includes("print(1 + 1)"))).toHaveLength(1);
+  });
+
+  it("reads a workspace script and reports its path", async () => {
+    const workspace = await mkdtemp(join(tmpdir(), "bloxmind-scripts-"));
+    cleanups.push(() => rm(workspace, { recursive: true, force: true }));
+    await mkdir(join(workspace, "scripts"));
+    await writeFile(join(workspace, "scripts", "city.luau"), "print('city')\n");
+
+    const upstream = kernelUpstream({ envelope: { ok: true, logs: ["city"], result: null } });
+    const runner = context(upstream.callTool);
+    const result = await callBloxMindTool(
+      "bloxmind_luau",
+      { path: "city.luau", studio_id: "s4" },
+      { ...runner, workspace },
+    );
+
+    const body = bodyOf(result);
+    expect(body.path).toBe(join(workspace, "scripts", "city.luau"));
+    expect(body.logs).toEqual(["city"]);
+    const run = upstream.calls.at(-1);
+    expect(run?.args.code).toContain("city");
+  });
+
+  it("embeds snippets with quotes and newlines as one valid Luau string", async () => {
+    const upstream = kernelUpstream({ envelope: { ok: true } });
+    await callBloxMindTool(
+      "bloxmind_luau",
+      { code: 'print("hi")\n\tlocal x = 1', studio_id: "s11" },
+      context(upstream.callTool),
+    );
+
+    const code = String(upstream.calls.at(-1)?.args.code);
+    expect(code).toContain('loaded.run("print(\\"hi\\")\\n\\tlocal x = 1")');
+  });
+
+  it("resets the kernel when asked", async () => {
+    const upstream = kernelUpstream({ envelope: { ok: true } });
+    const result = await callBloxMindTool(
+      "bloxmind_luau",
+      { code: "x = 1", reset: true, studio_id: "s5" },
+      context(upstream.callTool),
+    );
+
+    expect(bodyOf(result).ok).toBe(true);
+    expect(upstream.calls.at(-1)?.args.code).toContain("loaded.reset()");
+  });
+
+  it("refuses a path outside the workspace", async () => {
+    const workspace = await mkdtemp(join(tmpdir(), "bloxmind-scripts-"));
+    cleanups.push(() => rm(workspace, { recursive: true, force: true }));
+
+    await expect(
+      callBloxMindTool(
+        "bloxmind_luau",
+        { path: "../outside.luau", studio_id: "s6" },
+        { ...context(vi.fn()), workspace },
+      ),
+    ).rejects.toThrow(/inside the BloxMind workspace/);
+  });
+});
+
+describe("bloxmind_geometry_qa", () => {
+  it("embeds the normalized scope and returns the audit report", async () => {
+    const callTool = vi.fn(async (_name: string, _args: Record<string, unknown>) => {
+      return text({ part_count: 12, overlaps: { count: 2, pairs: [] } });
+    });
+
+    const result = await callBloxMindTool(
+      "bloxmind_geometry_qa",
+      { scope: "workspace.City", checks: ["overlaps"], max_pairs: 8, studio_id: "s7" },
+      context(callTool),
+    );
+
+    expect(bodyOf(result)).toMatchObject({ part_count: 12, overlaps: { count: 2 } });
+    const call = callTool.mock.calls[0] as unknown as [string, { code: string }];
+    expect(call[1].code).toContain('["scope"] = "workspace.City"');
+    expect(call[1].code).toContain('["checks"] = {"overlaps"}');
+    expect(call[1].code).toContain('["maxPairs"] = 8');
+  });
+
+  it("passes world bounds through to the audit", async () => {
+    const callTool = vi.fn(async (_name: string, _args: Record<string, unknown>) => {
+      return text({ out_of_bounds: { count: 0 } });
+    });
+
+    await callBloxMindTool(
+      "bloxmind_geometry_qa",
+      {
+        checks: ["outOfBounds"],
+        bounds: { min: [-100, 0, -100], max: [100, 50, 100] },
+        studio_id: "s8",
+      },
+      context(callTool),
+    );
+
+    const call = callTool.mock.calls[0] as unknown as [string, { code: string }];
+    expect(call[1].code).toContain(
+      '["bounds"] = {["min"] = {-100, 0, -100}, ["max"] = {100, 50, 100}}',
+    );
+  });
+});
+
+describe("bloxmind_tools", () => {
+  it("returns compact signatures for every connected tool", async () => {
+    const tools: Tool[] = [
+      {
+        name: "execute_luau",
+        description: "Runs Luau code in Studio.\nMore detail.",
+        inputSchema: {
+          type: "object",
+          required: ["code", "datamodel_type"],
+          properties: {
+            code: { type: "string" },
+            datamodel_type: { type: "string" },
+            studio_id: { type: "string" },
+          },
+        },
+        annotations: { readOnlyHint: false },
+      },
+      {
+        name: "script_read",
+        description: "Reads a script.",
+        inputSchema: {
+          type: "object",
+          required: ["file_path"],
+          properties: { file_path: { type: "string" } },
+        },
+        annotations: { readOnlyHint: true },
+      },
+    ];
+
+    const result = await callBloxMindTool("bloxmind_tools", {}, context(vi.fn(), tools));
+
+    const body = textOf(result);
+    expect(body).toContain("Studio tools (2)");
+    expect(body).toContain(
+      "execute_luau(code: string, datamodel_type: string, studio_id?: string)",
+    );
+    expect(body).toContain("script_read(file_path: string) [read-only]");
+  });
+
+  it("filters by name", async () => {
+    const tools: Tool[] = [
+      { name: "execute_luau", description: "Run", inputSchema: { type: "object" } },
+      { name: "script_read", description: "Read", inputSchema: { type: "object" } },
+    ];
+    const result = await callBloxMindTool(
+      "bloxmind_tools",
+      { filter: "script" },
+      context(vi.fn(), tools),
+    );
+    const body = textOf(result);
+    expect(body).toContain("script_read");
+    expect(body).not.toContain("execute_luau");
+  });
+});
+
+describe("bloxmind_undo", () => {
+  it("undoes the requested number of waypoints", async () => {
+    const callTool = vi.fn(async (_name: string, _args: Record<string, unknown>) => {
+      return text({ ok: true, undone: 2 });
+    });
+
+    const result = await callBloxMindTool(
+      "bloxmind_undo",
+      { steps: 2, studio_id: "s9" },
+      context(callTool),
+    );
+
+    expect(bodyOf(result)).toMatchObject({ ok: true, undone: 2 });
+    const call = callTool.mock.calls[0] as unknown as [string, { code: string }];
+    expect(call[1].code).toContain("for _ = 1, 2 do");
+    expect(call[1].code).toContain("history:Undo()");
+  });
+});
+
+describe("broker registration", () => {
+  function fakeUpstream(): StudioMcpUpstream {
+    return {
+      callTool: async (name, args) => {
+        if (name === "execute_luau" && String(args.code).includes('return "ready"')) {
+          return text("ready");
+        }
+        return text({ ok: true, result: "ok" });
+      },
+      close: async () => {},
+      listTools: async () => ({
+        tools: [
+          {
+            name: "execute_luau",
+            description: "Run Luau",
+            inputSchema: { type: "object", properties: { code: { type: "string" } } },
+          },
+        ],
+      }),
+      onToolsChanged: () => {},
+      ready: async () => {},
+      status: () => ({ state: "connected" }),
+    };
+  }
+
+  it("lists BloxMind's tools over MCP and runs them through the broker", async () => {
+    const broker: StudioMcpBrokerResource = await startStudioMcpBroker(fakeUpstream(), {
+      workspace: undefined,
+    });
+    cleanups.push(() => broker.close());
+
+    const client = new Client({ name: "bloxmind-tools-test", version: "1.0.0" });
+    const transport = new StreamableHTTPClientTransport(new URL(broker.info.url), {
+      requestInit: { headers: broker.info.headers },
+    });
+    await client.connect(transport);
+    cleanups.push(() => client.close());
+
+    const listed = await client.listTools();
+    const names = listed.tools.map((tool) => tool.name);
+    for (const tool of BLOXMIND_TOOLS) expect(names).toContain(tool.name);
+
+    const catalog = (await client.callTool({
+      name: "bloxmind_tools",
+      arguments: {},
+    })) as CallToolResult;
+    const catalogText = catalog.content.find((part) => part.type === "text")?.text ?? "";
+    expect(catalogText).toContain("execute_luau");
+    expect(catalogText).toContain("bloxmind_luau");
+
+    const ran = (await client.callTool({
+      name: "bloxmind_luau",
+      arguments: { code: "x = 1", studio_id: "s10" },
+    })) as CallToolResult;
+    const body = JSON.parse(ran.content.find((part) => part.type === "text")?.text ?? "{}");
+    expect(body).toMatchObject({ ok: true, mode: "persistent" });
+  });
+});

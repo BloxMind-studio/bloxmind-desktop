@@ -40,6 +40,37 @@ const ALWAYS_KEEP: readonly string[] = [
   "lc_ctype",
 ] as const;
 
+/**
+ * Common Windows install locations for Node and its global shims. GUI-launched
+ * apps inherit a PATH that can predate a Node install, and the agent shell then
+ * reports `node` as missing even though it is installed. Adding these is
+ * harmless when they don't exist; duplicates are skipped case-insensitively.
+ */
+export function nodePathDirectories(processEnv: NodeJS.ProcessEnv): string[] {
+  const programFiles = processEnv.ProgramFiles ?? "C:\\Program Files";
+  const programFilesX86 = processEnv["ProgramFiles(x86)"] ?? "C:\\Program Files (x86)";
+  const appData = processEnv.APPDATA;
+  const localAppData = processEnv.LOCALAPPDATA;
+  return [
+    `${programFiles}\\nodejs`,
+    `${programFilesX86}\\nodejs`,
+    ...(appData ? [`${appData}\\npm`, `${appData}\\nvm`] : []),
+    ...(localAppData ? [`${localAppData}\\Volta\\bin`, `${localAppData}\\fnm`] : []),
+  ];
+}
+
+function withNodeOnPath(env: NodeJS.ProcessEnv, processEnv: NodeJS.ProcessEnv): void {
+  if (process.platform !== "win32") return;
+  const pathKey = Object.keys(env).find((key) => key.toLowerCase() === "path") ?? "Path";
+  const current = env[pathKey] ?? "";
+  const parts = current.split(";").filter(Boolean);
+  const known = new Set(parts.map((part) => part.replace(/[\\/]+$/, "").toLowerCase()));
+  const missing = nodePathDirectories(processEnv).filter(
+    (directory) => !known.has(directory.replace(/[\\/]+$/, "").toLowerCase()),
+  );
+  if (missing.length > 0) env[pathKey] = [...parts, ...missing].join(";");
+}
+
 export interface EngineEnvOverrides {
   /** XDG dirs pinned at the engine's config directory. */
   readonly xdgCache: string;
@@ -86,7 +117,13 @@ export function buildEngineEnv(
   // OC2 v2.2.6 disable env var found; do not guess. BloxMind runs with isolated
   // XDG dirs and OPENCODE_DISABLE_PROJECT_CONFIG to limit project/global leakage.
 
-  if (overrides.shellPath) env.PATH = overrides.shellPath;
+  // The user's shell PATH, when resolved, wins over the inherited one. Write it to
+  // whichever casing the inherited env used: `Path` and `PATH` are separate keys
+  // on a plain object, and which one Windows picks is not defined.
+  const pathKey = Object.keys(env).find((key) => key.toLowerCase() === "path") ?? "Path";
+  if (overrides.shellPath) env[pathKey] = overrides.shellPath;
+
+  withNodeOnPath(env, processEnv);
 
   return env;
 }

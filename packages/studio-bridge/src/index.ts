@@ -7,6 +7,7 @@
  * - `bloxmind-mcp-server`, which re-exports this package as its broker.
  */
 
+export * from "./bloxmindTools.js";
 export * from "./broker.js";
 export * from "./commands.js";
 export * from "./errors.js";

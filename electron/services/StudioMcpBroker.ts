@@ -1,3 +1,5 @@
+import { join } from "node:path";
+
 import {
   type StudioMcpBrokerInfo,
   type StudioMcpBrokerResource as SharedBrokerResource,
@@ -150,6 +152,7 @@ export async function startStudioMcpBroker(
   upstream: StudioMcpUpstream,
   options: {
     token?: string;
+    workspace?: string;
     openBlender?: () => Promise<void>;
     retryGuard?: RetryGuardOptions;
   } = {},
@@ -211,6 +214,17 @@ export function makeStudioMcpBrokerLayer(options: StudioMcpBrokerOptions) {
       if (movedAside) {
         yield* Effect.logWarning(`[workspace] Moved a file in the way to ${movedAside}`);
       }
+      // Keep scripts/ ready for file-based Luau; a failure here is not worth blocking startup.
+      yield* Effect.tryPromise(() =>
+        ensureFolder(options.workspace, join(options.workspace, "scripts")),
+      ).pipe(
+        Effect.tap((scriptsMoved) =>
+          scriptsMoved
+            ? Effect.logWarning(`[workspace] Moved a file in the way to ${scriptsMoved}`)
+            : Effect.void,
+        ),
+        Effect.catchAll(() => Effect.void),
+      );
       // Found again on every attempt, so a Studio update between attempts is picked up.
       const connection = new StudioMcpConnection(async () =>
         SdkStudioMcpUpstream.connect(
@@ -224,6 +238,7 @@ export function makeStudioMcpBrokerLayer(options: StudioMcpBrokerOptions) {
           try: () =>
             startStudioMcpBroker(connection, {
               openBlender: options.openBlender,
+              workspace: options.workspace,
             }),
           catch: (cause) =>
             new StudioMcpBrokerError({ message: "Failed to start Studio MCP broker", cause }),

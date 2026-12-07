@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { BLOXMIND_TOOL_NAMES } from "@bloxmind/studio-bridge";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
@@ -127,7 +128,11 @@ describe("Studio MCP broker", () => {
     cleanups.push(() => broker.close());
     const client = await connect(broker.info);
 
-    await expect(client.listTools()).resolves.toEqual({ tools });
+    const listed = await client.listTools();
+    expect(listed.tools).toEqual(expect.arrayContaining(tools));
+    expect(listed.tools.map((tool) => tool.name)).toEqual(
+      expect.arrayContaining([...BLOXMIND_TOOL_NAMES]),
+    );
     await expect(
       client.callTool({ name: "inspect_place", arguments: { depth: 3 } }),
     ).resolves.toMatchObject({ content: [{ type: "text", text: "ok" }] });
@@ -480,7 +485,11 @@ describe("Studio MCP startup (#106)", () => {
     const client = await connect(broker.info);
     expect(connectUpstream).toHaveBeenCalledTimes(2);
     expect(connection.status()).toEqual({ state: "connected" });
-    await expect(client.listTools()).resolves.toEqual({ tools });
+    const listed = await client.listTools();
+    expect(listed.tools).toEqual(expect.arrayContaining(tools));
+    expect(listed.tools.map((tool) => tool.name)).toEqual(
+      expect.arrayContaining([...BLOXMIND_TOOL_NAMES]),
+    );
     await expect(Effect.runPromise(broker.status)).resolves.toEqual({ state: "connected" });
   });
 

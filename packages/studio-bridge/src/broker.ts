@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { access } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { join } from "node:path";
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -16,6 +17,12 @@ import {
   ToolListChangedNotificationSchema,
 } from "@modelcontextprotocol/sdk/types.js";
 
+import {
+  BLOXMIND_TOOL_NAMES,
+  BLOXMIND_TOOLS,
+  type BloxMindToolContext,
+  callBloxMindTool,
+} from "./bloxmindTools.js";
 import {
   classifyStudioMcpStartFailure,
   describeConnectFailure,
@@ -421,6 +428,11 @@ const OPEN_BLENDER_TOOL: Tool = {
 export interface StartStudioMcpBrokerOptions {
   /** Fixed bearer token. Defaults to a fresh per-launch credential. */
   token?: string;
+  /**
+   * The BloxMind workspace. Path-based Luau scripts are read from here; when it
+   * is absent they are refused and the rest of the tools still work.
+   */
+  workspace?: string;
   /** Opens the Blender installed by the host app, exposed to the agent as a tool. */
   openBlender?: () => Promise<void>;
   /**
@@ -539,6 +551,14 @@ export async function startStudioMcpBroker(
     }
   }
 
+  // BloxMind's own tools sit beside Studio's. They call the same guarded upstream, so
+  // the call timeout, cancellation and identical-failure guard cover them too.
+  const bloxmindContext: BloxMindToolContext = {
+    workspace: options.workspace,
+    callTool: (name, args, callOptions) => callToolGuarded(name, args, callOptions),
+    listTools: async () => [...(await upstream.listTools()).tools, ...BLOXMIND_TOOLS],
+  };
+
   function makeSession() {
     const server = new Server(
       { name: "BloxMind-studio-broker", version: "1.0.0" },
@@ -547,7 +567,11 @@ export async function startStudioMcpBroker(
     server.setRequestHandler(ListToolsRequestSchema, async () => {
       const listed = await upstream.listTools();
       return {
-        tools: options.openBlender ? [...listed.tools, OPEN_BLENDER_TOOL] : listed.tools,
+        tools: [
+          ...listed.tools,
+          ...BLOXMIND_TOOLS,
+          ...(options.openBlender ? [OPEN_BLENDER_TOOL] : []),
+        ],
       };
     });
     server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
@@ -582,7 +606,12 @@ export async function startStudioMcpBroker(
       }, toolCallTimeoutMs);
       inFlight.add(controller);
       try {
-        return await callToolGuarded(toolName, request.params.arguments ?? {}, {
+        const args = request.params.arguments ?? {};
+        const bloxmindResult = BLOXMIND_TOOL_NAMES.has(toolName)
+          ? await callBloxMindTool(toolName, args, bloxmindContext, { signal: controller.signal })
+          : null;
+        if (bloxmindResult) return bloxmindResult;
+        return await callToolGuarded(toolName, args, {
           signal: controller.signal,
         });
       } catch (cause) {
@@ -736,6 +765,16 @@ export async function createStudioMcpBroker(
   if (movedAside) {
     process.stderr.write(`[workspace] Moved a file in the way to ${movedAside}\n`);
   }
+  // Scripts kept on disk are the point of bloxmind_luau path=...; make the folder
+  // available up front so the first file write doesn't fail.
+  try {
+    const scriptsMoved = await ensureFolder(options.workspace, join(options.workspace, "scripts"));
+    if (scriptsMoved) {
+      process.stderr.write(`[workspace] Moved a file in the way to ${scriptsMoved}\n`);
+    }
+  } catch {
+    // A read-only workspace still gets every other tool; the agent can create it later.
+  }
   const environment = {
     localAppData: options.localAppData,
     comSpec: options.comSpec,
@@ -748,6 +787,6 @@ export async function createStudioMcpBroker(
       options.workspace,
     ),
   );
-  const broker = await startStudioMcpBroker(connection);
+  const broker = await startStudioMcpBroker(connection, { workspace: options.workspace });
   return { broker, connection };
 }

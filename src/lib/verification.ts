@@ -73,6 +73,9 @@ export function verificationGuidance(level?: VerificationLevel | null): string {
     `## Verification level: ${option.label}`,
     "The user chose how much verification BloxMind does after changing the place. Follow this level; it overrides any general instruction to verify. A test the user asks for in their own message still runs.",
     option.instruction,
+    // Geometry QA is construction, not runtime verification: it is what keeps a scene
+    // correct while building, and the post-mortem showed skipping it hides real bugs.
+    "Static geometry checks (bloxmind_geometry_qa) are part of building, not testing: you may run them to keep the scene correct at any level, but they do not verify runtime behaviour, so do not report them as proof that the game works.",
     "Before treating a check as failed, confirm it targeted the real instance or control. A missed click or wrong target is a test mistake, not a bug: correct the check at most once, then report it as unverified instead of investigating further. Never re-run a check that already passed or chain extra checks after one passes.",
     "Report what you checked; never claim something works if this level did not check it.",
   ].join("\n\n");

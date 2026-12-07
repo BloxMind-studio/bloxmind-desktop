@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildEngineEnv } from "../../electron/services/engineEnv";
+import { buildEngineEnv, nodePathDirectories } from "../../electron/services/engineEnv";
 
 const base = {
   xdgCache: "C:/ws/.opencode/cache",
@@ -12,25 +12,29 @@ const base = {
 
 describe("buildEngineEnv", () => {
   it("keeps only the whitelisted variables and pins the engine's own", () => {
-    const env = buildEngineEnv(
-      {
-        PATH: "C:/Windows/System32",
-        SystemRoot: "C:/Windows",
-        COMSPEC: "C:/Windows/System32/cmd.exe",
-        HOME: "C:/Users/alice",
-        USERPROFILE: "C:/Users/alice",
-        TEMP: "C:/Temp",
-        NODE_OPTIONS: "--trace-warnings",
-        OPENAI_API_KEY: "sk-secret",
-        OPENCODE_CONFIG_CONTENT: '{"provider":{}}',
-        MY_SECRET_TOKEN: "hunter2",
-      },
-      base,
-    );
+    const inherited = {
+      PATH: "C:/Windows/System32",
+      SystemRoot: "C:/Windows",
+      COMSPEC: "C:/Windows/System32/cmd.exe",
+      HOME: "C:/Users/alice",
+      USERPROFILE: "C:/Users/alice",
+      TEMP: "C:/Temp",
+      NODE_OPTIONS: "--trace-warnings",
+      OPENAI_API_KEY: "sk-secret",
+      OPENCODE_CONFIG_CONTENT: '{"provider":{}}',
+      MY_SECRET_TOKEN: "hunter2",
+    };
+    const env = buildEngineEnv(inherited, base);
 
     expect(env.SystemRoot).toBe("C:/Windows");
     expect(env.COMSPEC).toBe("C:/Windows/System32/cmd.exe");
-    expect(env.PATH).toBe("C:/Windows/System32");
+    // The inherited PATH is kept, and Windows gets the usual Node directories appended
+    // so the agent's shell can find node/npm even in a GUI-launched app.
+    const expectedPath =
+      process.platform === "win32"
+        ? [inherited.PATH, ...nodePathDirectories({})].join(";")
+        : inherited.PATH;
+    expect(env.PATH).toBe(expectedPath);
     expect(env.HOME).toBe("C:/Users/alice");
     expect(env.TEMP).toBe("C:/Temp");
     expect(env.XDG_CACHE_HOME).toBe("C:/ws/.opencode/cache");
@@ -49,11 +53,11 @@ describe("buildEngineEnv", () => {
   });
 
   it("prefers the shell-derived PATH over the inherited one", () => {
-    const env = buildEngineEnv(
-      { PATH: "/usr/bin" },
-      { ...base, shellPath: "/usr/local/bin:/usr/bin" },
-    );
-    expect(env.PATH).toBe("/usr/local/bin:/usr/bin");
+    const shellPath = "/usr/local/bin:/usr/bin";
+    const env = buildEngineEnv({ PATH: "/usr/bin" }, { ...base, shellPath });
+    const expected =
+      process.platform === "win32" ? [shellPath, ...nodePathDirectories({})].join(";") : shellPath;
+    expect(env.PATH).toBe(expected);
   });
 
   it("never lets the user override the engine's own pins", () => {

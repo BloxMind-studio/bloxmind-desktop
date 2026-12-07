@@ -52,8 +52,9 @@ describe("OpenCode configuration", () => {
   it("organizes the brief around capabilities, skills and working rules", () => {
     const prompt = createOpenCodeConfig(broker).agents.studio.prompt;
 
-    // Includes the Models folder rule and the skill list, both spelled out.
-    expect(prompt.trim().split(/\s+/).length).toBeLessThanOrEqual(720);
+    // Includes the Models folder rule and the skill list, both spelled out, plus
+    // the Studio tool limits. The cap keeps the brief from turning into a manual.
+    expect(prompt.trim().split(/\s+/).length).toBeLessThanOrEqual(880);
     for (const section of [
       "## Environment",
       "## Skills",
