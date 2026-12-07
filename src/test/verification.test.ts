@@ -1,12 +1,14 @@
 /**
  * Tests for the user-selectable verification level.
  *
- * The level lives in Settings → Behavior and rides along with every message,
- * so these tests pin the option list and the exact guidance each level sends.
+ * The level lives beside the reasoning effort in the chat input and rides along
+ * with every message, so these tests pin the option list, the exact guidance each
+ * level sends, and the one-click game verification prompt.
  */
 
 import { describe, expect, it } from "vitest";
 import {
+  buildVerificationPrompt,
   DEFAULT_VERIFICATION_LEVEL,
   VERIFICATION_OPTIONS,
   verificationGuidance,
@@ -72,5 +74,18 @@ describe("verification levels", () => {
         "A test the user asks for in their own message still runs.",
       );
     }
+  });
+
+  it("builds a bounded one-click verification prompt", () => {
+    const prompt = buildVerificationPrompt();
+    expect(prompt).toContain("Verify the current game now");
+    expect(prompt).toContain("Start a playtest");
+    expect(prompt).toContain("20–30 seconds");
+    expect(prompt).toContain("LogService");
+    expect(prompt).toContain("screenshot");
+    expect(prompt).toContain("Stop the playtest");
+    expect(prompt).toContain("Verdict: PASS or FAIL");
+    expect(prompt).toContain("Do not rebuild or redecorate");
+    expect(prompt).toContain("Do not start a second playtest");
   });
 });

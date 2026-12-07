@@ -2,8 +2,9 @@ import { Schema } from "effect";
 
 /**
  * How much verification the assistant does after it changes the place. The
- * user picks one in Settings → Behavior; every message carries the matching
- * instruction, so the engine never has to infer it.
+ * user picks one beside the reasoning-effort control in the chat input;
+ * every message carries the matching instruction, so the engine never has
+ * to infer it.
  */
 export const VerificationLevelSchema = Schema.Literal("off", "ask", "quick", "full");
 
@@ -75,4 +76,31 @@ export function verificationGuidance(level?: VerificationLevel | null): string {
     "Before treating a check as failed, confirm it targeted the real instance or control. A missed click or wrong target is a test mistake, not a bug: correct the check at most once, then report it as unverified instead of investigating further. Never re-run a check that already passed or chain extra checks after one passes.",
     "Report what you checked; never claim something works if this level did not check it.",
   ].join("\n\n");
+}
+
+/**
+ * The one-click game verification prompt. Sent as its own turn from the composer's
+ * Verify button: the assistant playtests the current place briefly, collects runtime
+ * errors, takes a screenshot when it can, and reports a compact pass/fail summary.
+ * Bounded on purpose — one short playtest, one screenshot, one report — so verifying
+ * a game is a single click instead of a planning exercise.
+ */
+export function buildVerificationPrompt(): string {
+  return [
+    "Verify the current game now. Run one short verification pass and report the result:",
+    "",
+    "1. Start a playtest of the open place.",
+    "2. Let it run briefly (about 20–30 seconds) so startup code, spawning and the main loop get exercised.",
+    "3. While it runs, read the output/log for errors and warnings (for example via LogService with execute_luau in the Server data model). Note every distinct error, where it came from, and how often it repeats.",
+    "4. Confirm the basics actually work: the player/spawn loads, the camera view is sane, and nothing obvious is broken on screen. Take one screenshot of the spawn/main view if your tooling supports it.",
+    "5. Stop the playtest when done.",
+    "",
+    "Then report compactly:",
+    "- Verdict: PASS or FAIL (FAIL if any error breaks gameplay, or the place does not load/spawn correctly).",
+    '- Errors found: each distinct error with its source, or "none".',
+    "- What you checked: playtest runtime, spawn/camera, and anything from this conversation's recent changes that you could confirm.",
+    "- Fixes: if an error has a clear, small cause, fix it and re-run the playtest once to confirm; otherwise list what needs fixing instead of guessing.",
+    "",
+    "Do not rebuild or redecorate the game during verification. Do not start a second playtest unless the first one could not run at all.",
+  ].join("\n");
 }

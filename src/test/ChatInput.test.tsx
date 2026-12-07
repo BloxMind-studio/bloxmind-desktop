@@ -243,6 +243,55 @@ describe("ChatInput", () => {
     expect(args.system).toContain("## Verification level: Quick check");
   });
 
+  it("changes the verification level from the composer and applies it to the next message", async () => {
+    const client = createClient();
+    const qc = createQueryClient();
+
+    render(<TestChatInput client={client} queryClient={qc} />);
+    const textarea = await screen.findByRole("textbox", { name: "Message" });
+
+    // The seeded config starts at Quick check; the selector sits in the composer.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Quick check/ }));
+    });
+    const fullTest = await screen.findByRole("button", { name: /Full test/ });
+    await act(async () => {
+      fireEvent.click(fullTest);
+    });
+
+    await act(async () => {
+      fireEvent.input(textarea, { target: { textContent: "Now check it thoroughly" } });
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByTitle("Send"));
+    });
+
+    await waitFor(() => expect(client.session.promptAsync).toHaveBeenCalledOnce());
+    const args = client.session.promptAsync.mock.calls[0][0];
+    expect(args.system).toContain("## Verification level: Full test");
+  });
+
+  it("sends the bounded verification prompt from Verify game without touching the draft", async () => {
+    const client = createClient();
+    const qc = createQueryClient();
+
+    render(<TestChatInput client={client} queryClient={qc} />);
+    const textarea = await screen.findByRole("textbox", { name: "Message" });
+    await act(async () => {
+      fireEvent.input(textarea, { target: { textContent: "half-typed draft" } });
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Verify game/ }));
+    });
+
+    await waitFor(() => expect(client.session.promptAsync).toHaveBeenCalledOnce());
+    const args = client.session.promptAsync.mock.calls[0][0];
+    expect(args.parts[0].text).toContain("Verify the current game now");
+    expect(args.parts[0].text).toContain("Start a playtest");
+    expect(args.parts[0].text).not.toContain("half-typed draft");
+  });
+
   it("retires the previous turn's error as soon as a new message is sent", async () => {
     const client = createClient();
     const qc = createQueryClient();

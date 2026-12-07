@@ -23,6 +23,7 @@ import { needsStudio } from "@/lib/promptSuggestions";
 import { playMessageSent } from "@/lib/soundEffects";
 import { splitModelKey } from "@/lib/splitModelKey";
 import { recordPromptSent } from "@/lib/starCallout";
+import { buildVerificationPrompt, VERIFICATION_OPTIONS } from "@/lib/verification";
 import { useActiveSession } from "@/providers/ActiveSessionProvider";
 import { useExplorerReference } from "@/providers/ExplorerReferenceProvider";
 import { usePreferences } from "@/providers/PreferencesProvider";
@@ -288,8 +289,10 @@ function ChatInput({
     unavailableModels,
     enterToSend,
     systemPrompt: customSystemPrompt,
+    verificationLevel,
     setSelectedModel,
     setSelectedVariant,
+    setVerificationLevel,
   } = usePreferences();
   const studioTarget = useStudioTargetOptional();
   const studioTargetReference = studioTarget?.promptReference ?? null;
@@ -341,6 +344,7 @@ function ChatInput({
     [availableVariants, setSelectedVariant],
   );
 
+  const [verificationOpen, setVerificationOpen] = useState(false);
   const [text, setText] = useState("");
   const [attachments, setAttachments] = useState<ImageAttachment[]>([]);
   const [isDragging, setIsDragging] = useState(false);
@@ -379,6 +383,31 @@ function ChatInput({
       });
     },
   });
+  const verificationLabel =
+    VERIFICATION_OPTIONS.find((option) => option.value === verificationLevel)?.label ??
+    VERIFICATION_OPTIONS[2].label;
+
+  /** One-click game check: a bounded playtest turn, without touching the draft in the editor. */
+  const handleVerifyGame = useCallback(() => {
+    if (isBusy || sendMessage.isPending) return;
+    if (sendBlock) {
+      if (studioTarget?.status === "loading") toast.message(sendBlock);
+      else toast.error(sendBlock);
+      return;
+    }
+    studioTarget?.noteRouted?.();
+    sendMessage.mutate(
+      {
+        text: buildVerificationPrompt(),
+        studioTargetReference,
+        systemPrompt,
+      },
+      {
+        onError: (error) => toast.error("Verification not started", { description: error.message }),
+      },
+    );
+  }, [isBusy, sendBlock, sendMessage, studioTarget, studioTargetReference, systemPrompt]);
+
   const { run: runCommand } = useComposerCommands({
     restoreDraft: (draft, sessionID) => {
       if (activeSessionIdRef.current !== sessionID) return;
@@ -995,6 +1024,89 @@ function ChatInput({
             </PopoverContent>
           </Popover>
         )}
+
+        <Popover open={verificationOpen} onOpenChange={setVerificationOpen}>
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              className="flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+              title={`Verification: ${verificationLabel}`}
+            >
+              <svg
+                width="11"
+                height="11"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M12 22s8-3.6 8-10V5l-8-3-8 3v7c0 6.4 8 10 8 10z" />
+                <path d="m9 11.5 2 2 4-4.5" />
+              </svg>
+              {verificationLabel}
+              <svg
+                width="9"
+                height="9"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <polyline points="6 9 12 15 18 9" />
+              </svg>
+            </button>
+          </PopoverTrigger>
+          <PopoverContent side="top" align="start" className="w-72 p-2">
+            <div className="px-1 pb-1.5 text-xs font-medium">Verification</div>
+            <div className="space-y-1">
+              {VERIFICATION_OPTIONS.map((option) => {
+                const selected = verificationLevel === option.value;
+                return (
+                  <button
+                    key={option.value}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => {
+                      setVerificationLevel(option.value);
+                      setVerificationOpen(false);
+                    }}
+                    className={`w-full rounded-md border p-2.5 text-left transition-colors ${
+                      selected
+                        ? "border-foreground bg-accent text-foreground"
+                        : "border-transparent text-muted-foreground hover:bg-accent hover:text-foreground"
+                    }`}
+                  >
+                    <span className={`block text-xs ${selected ? "font-medium" : ""}`}>
+                      {option.label}
+                    </span>
+                    <span className="mt-0.5 block text-[11px] leading-relaxed text-muted-foreground">
+                      {option.description}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </PopoverContent>
+        </Popover>
+
+        <button
+          type="button"
+          onClick={handleVerifyGame}
+          disabled={isBusy || sendMessage.isPending}
+          className="flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
+          title="Verify game: short playtest, capture errors and a screenshot, then report"
+        >
+          <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <polygon points="6 3 20 12 6 21 6 3" />
+          </svg>
+          Verify game
+        </button>
       </div>
 
       <input
