@@ -76,7 +76,9 @@ export function useProjectIndex(): {
     // Keep the index around, but refresh it while the place is open so the
     // header marker and the prompt context stay in step with Studio edits.
     staleTime: 30_000,
-    refetchInterval: ready && hasStudioTarget ? 30_000 : false,
+    // While indexing keeps failing, back off instead of re-reading every script every 30s.
+    refetchInterval: (query) =>
+      !ready || !hasStudioTarget ? false : query.state.error ? 120_000 : 30_000,
     refetchOnWindowFocus: true,
     retry: (count, failure) => (isStudioWaiting(failure) ? false : count < 2),
     retryDelay: 1_000,

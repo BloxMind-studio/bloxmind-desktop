@@ -220,6 +220,7 @@ async function run({ input, callTool }: { input: { studioId?: string }; callTool
   // (or a Studio build that rejects the LuaSourceContainer filter) retry
   // without the filter and keep whatever scripts the tree contains.
   let rows: any[] | null = null;
+  let usedDatamodel = "Edit";
   const errors: Array<[string, string]> = [];
   outer: for (const datamodelType of ["Edit", "Server", "Client"]) {
     let lastError = "";
@@ -248,11 +249,13 @@ async function run({ input, callTool }: { input: { studioId?: string }; callTool
       const candidate = treeRows(normalizeMcpResult(result));
       if (candidate.length > 0) {
         rows = candidate;
+        usedDatamodel = datamodelType;
         break outer;
       }
       if (!useFilter) {
         // A successful unfiltered read is the real answer, even when empty.
         rows = candidate;
+        usedDatamodel = datamodelType;
         break outer;
       }
     }
@@ -307,12 +310,25 @@ async function run({ input, callTool }: { input: { studioId?: string }; callTool
   // dependencies learned so far instead of failing outright.
   const CONCURRENCY = 6;
   const READ_BUDGET_MS = 30_000;
+  // When every read fails the same way (wrong data model, Studio refusing reads), trying the
+  // remaining hundreds of scripts only wastes time and floods the log. Stop early and report
+  // the partial map instead; the next refresh can succeed once Studio is fixed.
+  const MAX_CONSECUTIVE_FAILURES = 12;
   const startedAt = Date.now();
   let cursor = 0;
   let budgetExhausted = false;
+  let consecutiveFailures = 0;
+  let readsAborted = false;
+
+  function noteFailure(script: any, message: string): void {
+    script.readError = message;
+    consecutiveFailures += 1;
+    if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) readsAborted = true;
+  }
 
   async function readNext(): Promise<void> {
     while (true) {
+      if (readsAborted) return;
       const index = cursor++;
       if (index >= scripts.length) return;
       if (Date.now() - startedAt > READ_BUDGET_MS) {
@@ -323,22 +339,24 @@ async function run({ input, callTool }: { input: { studioId?: string }; callTool
       try {
         const result = await callTool("script_read", {
           studio_id: studioId,
+          datamodel_type: usedDatamodel,
           target_file: script.path,
           should_read_entire_file: true,
         });
         const error = mcpErrorText(result);
         if (error) {
-          script.readError = error;
+          noteFailure(script, error);
           continue;
         }
         const source = scriptSource(result);
         if (source === null) {
-          script.readError = "Studio returned no source";
+          noteFailure(script, "Studio returned no source");
           continue;
         }
+        consecutiveFailures = 0;
         script.source = stripLineNumbers(source);
       } catch (cause) {
-        script.readError = cause instanceof Error ? cause.message : String(cause);
+        noteFailure(script, cause instanceof Error ? cause.message : String(cause));
       }
     }
   }
@@ -478,7 +496,7 @@ async function run({ input, callTool }: { input: { studioId?: string }; callTool
     totalScripts: totalScripts,
     totalModuleScripts: totalModuleScripts,
     unreadableScripts: unreadableScripts,
-    partial: budgetExhausted,
+    partial: budgetExhausted || readsAborted,
   };
 }`;
 

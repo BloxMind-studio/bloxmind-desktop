@@ -293,6 +293,7 @@ describe("GeneratedProgramRuntime", () => {
     });
     expect(callTool).toHaveBeenCalledWith("script_read", {
       studio_id: "studio-1",
+      datamodel_type: "Edit",
       target_file: "game.ServerScriptService.Main",
       should_read_entire_file: true,
     });
