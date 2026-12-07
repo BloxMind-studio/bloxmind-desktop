@@ -553,7 +553,12 @@ describe("ChatInput", () => {
     const picker = search.closest("div.z-50");
     expect(picker).not.toBeNull();
     // Without app-scrollbar this falls back to the chunky native Windows scrollbar.
-    expect(picker?.querySelector(".app-scrollbar.overflow-y-auto")).not.toBeNull();
+    const list = picker?.querySelector(".app-scrollbar.overflow-y-auto");
+    expect(list).not.toBeNull();
+    // Stable layout while hovering: reserved scrollbar gutter, shrinkable list, fixed spec box.
+    expect(list?.className).toContain("[scrollbar-gutter:stable]");
+    expect(list?.className).toContain("min-h-0");
+    expect(picker?.querySelector(".h-\\[96px\\]")).not.toBeNull();
   });
 
   it("attaches an image to the submitted message", async () => {

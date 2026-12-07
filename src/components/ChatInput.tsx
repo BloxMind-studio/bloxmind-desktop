@@ -866,7 +866,10 @@ function ChatInput({
             {modelDisplay}
           </button>
           {showModelPicker && (
-            <div className="absolute bottom-full left-0 z-50 mb-1 flex max-h-80 w-80 flex-col rounded-lg border bg-popover shadow-lg">
+            <div
+              className="absolute bottom-full left-0 z-50 mb-1 flex max-h-80 w-80 flex-col rounded-lg border bg-popover shadow-lg"
+              onMouseLeave={() => setHoveredModel(null)}
+            >
               <div className="shrink-0 border-b px-2 py-1.5">
                 <div className="flex items-center gap-1.5 rounded-md border bg-background px-2">
                   <svg
@@ -917,10 +920,11 @@ function ChatInput({
                   )}
                 </div>
               </div>
-              <div
-                className="app-scrollbar flex-1 overflow-y-auto p-1"
-                onMouseLeave={() => setHoveredModel(null)}
-              >
+              {/* min-h-0 lets the list shrink inside max-h-80 (so the footer is never pushed
+                  out); scrollbar-gutter reserves the gutter so rows don't shift when the
+                  scrollbar appears. Hover clears on the popover root, not here: leaving the
+                  list for the spec footer below must not collapse it. */}
+              <div className="app-scrollbar min-h-0 flex-1 overflow-y-auto p-1 [scrollbar-gutter:stable]">
                 {modelsByProvider.map(([id, group]) => renderProviderGroup(id, group))}
                 {modelsByProvider.length === 0 && (
                   <div className="px-2 py-3 text-center text-xs text-muted-foreground">
@@ -928,8 +932,10 @@ function ChatInput({
                   </div>
                 )}
               </div>
-              {/* Spec HUD: the hovered model's metadata, or the selected one's. */}
-              <div className="shrink-0 border-t px-2 py-1.5">
+              {/* Spec HUD: the hovered model's metadata, or the selected one's. Fixed height:
+                  swapping between the placeholder and a full spec must not resize the popover
+                  (that made the list jump and clip on every hover change). */}
+              <div className="h-[96px] shrink-0 overflow-hidden border-t px-2 py-1.5">
                 {hudSpecs ? (
                   <>
                     <div className="flex items-center gap-1.5">
