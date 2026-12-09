@@ -67,7 +67,7 @@ const STUDIO_PROMPT = [
   "- bloxmind_tools: every connected Studio tool with argument signatures in one call; use it when you start Studio work.",
   "- bloxmind_luau: Luau with a persistent kernel. Variables, functions and required modules survive between calls; prints and every returned value come back as JSON; errors name the snippet line. Use it for multi-stage builds instead of resending a builder or renaming modules to clear require. Pass path=scripts/city.luau to run a workspace file.",
   "- bloxmind_geometry_qa: numeric audit of overlaps, duplicates, same-normal z-fighting, floating assemblies and bounds. Same-Model overlaps (kit shells) are skipped by default and floating is judged per Model; ignore=[\"path\"] skips debug geometry. Run it after assembly and fix what it reports.",
-  "- bloxmind_undo/redo: Studio's undo history; each kernel snippet is a waypoint, so undo a failed stage before fixing and retrying.",
+  "- bloxmind_undo/redo: undo uses Studio's history; redo replays the undone snippet. Undo a failed stage before fixing and retrying.",
   "- Blender MCP: build and edit meshes, run Python in Blender, and render. The app starts its own Blender when the 3D tools are installed.",
   "- Model uploads: BloxMind offers the upload button for a GLB you link; you never upload to Roblox yourself.",
   "",

@@ -18,7 +18,7 @@ import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
 
 const KERNEL_FOLDER = "BloxMindTools";
 const KERNEL_NAME = "LuauKernel";
-const KERNEL_VERSION = "2";
+const KERNEL_VERSION = "3";
 
 /**
  * Globals the kernel environment must expose to snippets. The same list is used
@@ -364,7 +364,9 @@ local fallbackGlobals = {
 ${KERNEL_GLOBAL_TABLE}
 }
 
-local function kernelLookup(key)
+-- __index functions are called with (table, key); binding only one parameter made
+-- the key the environment table itself, so every global lookup missed.
+local function kernelLookup(_, key)
   local host = Kernel.host
   if host ~= nil then
     local value = host[key]
@@ -393,6 +395,43 @@ end
 Kernel.hasDataModel = game ~= nil and workspace ~= nil
 Kernel.env = Kernel.env or kernelNewEnv()
 ${LUAU_JSON_ENCODER}
+
+-- Cheap DataModel fingerprint so the wrapper can tell whether a snippet changed
+-- anything. Redo replays the last changed snippet because Studio's own redo stack
+-- is cleared by the MCP transport between calls.
+local function hashText(hash, text)
+  for index = 1, #text do
+    hash = (hash * 31 + string.byte(text, index)) % 4294967296
+  end
+  return hash
+end
+
+function Kernel.fingerprint()
+  local gameRef = kernelLookup(nil, "game")
+  if gameRef == nil then return "unavailable" end
+  local ok, descendants = pcall(function() return gameRef:GetDescendants() end)
+  if not ok or type(descendants) ~= "table" then return "unavailable" end
+  local hash = 5381
+  for _, instance in ipairs(descendants) do
+    local parts = { instance.ClassName or "?", instance.Name or "?" }
+    if instance:IsA("BasePart") then
+      parts[#parts + 1] = tostring(instance.CFrame)
+      parts[#parts + 1] = tostring(instance.Size)
+      parts[#parts + 1] = tostring(instance.Color)
+      parts[#parts + 1] = tostring(instance.Material)
+      parts[#parts + 1] = tostring(instance.Transparency)
+      parts[#parts + 1] = tostring(instance.Anchored)
+      parts[#parts + 1] = tostring(instance.CanCollide)
+    elseif instance:IsA("LuaSourceContainer") then
+      local sourceOk, source = pcall(function() return instance.Source end)
+      parts[#parts + 1] = sourceOk and tostring(source) or "?"
+    end
+    parts[#parts + 1] = instance.Parent and instance.Parent.Name or "nil"
+    hash = hashText(hash, table.concat(parts, "|"))
+  end
+  return tostring(hash) .. ":" .. tostring(#descendants)
+end
+
 function Kernel.run(code)
   Kernel.calls += 1
   local logs = {}
@@ -404,6 +443,10 @@ function Kernel.run(code)
       logs = logs,
     })
   end
+  -- Fingerprint fresh on every run: edits made outside the kernel (manual edits,
+  -- multi_edit, imports) would otherwise make the remembered hash stale and the
+  -- snippet would be credited with changes it did not make.
+  local before = Kernel.fingerprint()
   local env = Kernel.env
   env.print = function(...)
     local pieces = {}
@@ -427,10 +470,18 @@ function Kernel.run(code)
   if not compile then
     env.print = nil
     env.warn = nil
-    return __bmJson({ ok = false, phase = "compile", error = tostring(compileError), logs = logs })
+    return __bmJson({
+      ok = false,
+      phase = "compile",
+      error = tostring(compileError),
+      logs = logs,
+      changed = false,
+      fingerprint = before,
+      fingerprint_before = before,
+    })
   end
   setfenv(compile, env)
-  local history = kernelLookup("game"):GetService("ChangeHistoryService")
+  local history = kernelLookup(nil, "game"):GetService("ChangeHistoryService")
   local recording = nil
   pcall(function()
     recording = history:TryBeginRecording("BloxMind snippet")
@@ -452,8 +503,18 @@ function Kernel.run(code)
   end
   env.print = nil
   env.warn = nil
+  local after = Kernel.fingerprint()
+  local changed = before ~= after
   if not packed[1] then
-    return __bmJson({ ok = false, phase = "runtime", error = tostring(packed[2]), logs = logs })
+    return __bmJson({
+      ok = false,
+      phase = "runtime",
+      error = tostring(packed[2]),
+      logs = logs,
+      changed = changed,
+      fingerprint = after,
+      fingerprint_before = before,
+    })
   end
   local values = {}
   for index = 2, packed.n do
@@ -465,6 +526,9 @@ function Kernel.run(code)
     logs = logs,
     result = values[1],
     values = values,
+    changed = changed,
+    fingerprint = after,
+    fingerprint_before = before,
   })
 end
 function Kernel.reset()
@@ -590,6 +654,9 @@ interface KernelEnvelope {
   result?: unknown;
   values?: unknown[];
   calls?: number;
+  changed?: boolean;
+  fingerprint?: string;
+  fingerprint_before?: string | null;
   kernel_unavailable?: boolean;
 }
 
@@ -612,6 +679,81 @@ function lineOf(error: string): number | null {
 
 const kernelUnsupported = new Set<string>();
 
+/**
+ * Studio's own redo stack is cleared by the MCP transport on every call, so a
+ * later bloxmind_redo can never replay it. Keep the snippets that actually changed
+ * the DataModel here and re-run them instead; undoing a snippet moves it to redo.
+ * Each entry remembers the fingerprint from just before it ran, so an undo that
+ * also removed someone else's edit is not mistaken for one of ours.
+ */
+interface SnippetEntry {
+  code: string;
+  before: string | null;
+}
+
+interface SnippetHistory {
+  undo: SnippetEntry[];
+  redo: SnippetEntry[];
+}
+
+const SNIPPET_HISTORY_LIMIT = 50;
+const snippetHistories = new Map<string, SnippetHistory>();
+
+function snippetHistory(key: string): SnippetHistory {
+  let history = snippetHistories.get(key);
+  if (!history) {
+    history = { undo: [], redo: [] };
+    snippetHistories.set(key, history);
+  }
+  return history;
+}
+
+function rememberSnippet(key: string, code: string, before: string | null): void {
+  if (!code.trim()) return;
+  const history = snippetHistory(key);
+  history.undo.push({ code, before });
+  if (history.undo.length > SNIPPET_HISTORY_LIMIT) history.undo.shift();
+  history.redo.length = 0;
+}
+
+/**
+ * Moves the snippets that the undo actually reverted onto the redo stack. When the
+ * current fingerprint matches an earlier entry, every entry above it was undone.
+ * A fingerprint that matches nothing means a foreign edit was undone, so the
+ * snippet stacks stay untouched and redo falls back to Studio's own history.
+ */
+function markUndoneSnippets(key: string, current: string | null, steps: number): SnippetEntry[] {
+  const history = snippetHistory(key);
+  if (history.undo.length === 0) return [];
+  if (current === null) {
+    const moved = history.undo.splice(Math.max(0, history.undo.length - steps), steps);
+    history.redo.push(...moved);
+    return moved;
+  }
+  let match = -1;
+  for (let index = history.undo.length - 1; index >= 0; index -= 1) {
+    if (history.undo[index].before === current) {
+      match = index;
+      break;
+    }
+  }
+  if (match === -1) return [];
+  // The entry whose before-state we are back at was undone too, along with every
+  // entry after it.
+  const moved = history.undo.splice(match);
+  history.redo.push(...moved);
+  return moved;
+}
+
+/** Puts replayed snippets back on the undo stack without truncating pending redo. */
+function restoreSnippets(key: string, entries: readonly SnippetEntry[]): void {
+  const history = snippetHistory(key);
+  history.undo.push(...entries);
+  if (history.undo.length > SNIPPET_HISTORY_LIMIT) {
+    history.undo.splice(0, history.undo.length - SNIPPET_HISTORY_LIMIT);
+  }
+}
+
 async function executeWithKernel(
   context: BloxMindToolContext,
   studio: string,
@@ -619,6 +761,7 @@ async function executeWithKernel(
   code: string,
   reset: boolean,
   options?: BloxMindToolCallOptions,
+  recordHistory = true,
 ): Promise<CallToolResult> {
   const startedAt = Date.now();
   const key = `${studio}|${datamodel}`;
@@ -676,6 +819,16 @@ async function executeWithKernel(
             setup = envelope.error ?? "The persistent kernel is unavailable in this Studio session.";
           } else if (envelope) {
             const error = typeof envelope.error === "string" ? envelope.error : null;
+            const fingerprint = typeof envelope.fingerprint === "string" ? envelope.fingerprint : null;
+            if (recordHistory && envelope.ok === true && envelope.changed === true) {
+              rememberSnippet(
+                key,
+                code,
+                typeof envelope.fingerprint_before === "string"
+                  ? envelope.fingerprint_before
+                  : null,
+              );
+            }
             return textResult(
               JSON.stringify(
                 {
@@ -684,6 +837,7 @@ async function executeWithKernel(
                   datamodel_type: datamodel,
                   studio_id: studio,
                   calls: envelope.calls,
+                  ...(fingerprint ? { fingerprint } : {}),
                   ...(error ? { error, line: lineOf(error) } : {}),
                   logs: Array.isArray(envelope.logs) ? envelope.logs : [],
                   ...(envelope.result !== undefined ? { result: envelope.result } : {}),
@@ -765,6 +919,31 @@ async function executeWithKernel(
   );
 }
 
+/** Runs a snippet through the kernel without touching the snippet history. */
+async function kernelRunQuietly(
+  context: BloxMindToolContext,
+  studio: string,
+  datamodel: "Edit" | "Server" | "Client",
+  code: string,
+  options: BloxMindToolCallOptions | undefined,
+): Promise<Record<string, unknown> | null> {
+  const result = await executeWithKernel(
+    context,
+    studio,
+    datamodel,
+    code,
+    false,
+    options,
+    false,
+  );
+  try {
+    const parsed = JSON.parse(textOf(result)) as unknown;
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
 async function undoRedo(
   args: Record<string, unknown>,
   context: BloxMindToolContext,
@@ -773,8 +952,44 @@ async function undoRedo(
 ): Promise<CallToolResult> {
   const studio = await resolveStudio(args, context, options);
   const datamodel = resolveDatamodel(args);
+  const key = `${studio}|${datamodel}`;
   const rawSteps = Number(args.steps ?? 1);
   const steps = Number.isInteger(rawSteps) ? Math.min(Math.max(rawSteps, 1), 20) : 1;
+
+  if (direction === "redo") {
+    const history = snippetHistory(key);
+    if (history.redo.length > 0) {
+      // Studio's redo stack does not survive the MCP transport, so replay the snippet.
+      const batch = history.redo.slice(0, steps);
+      const replayed: SnippetEntry[] = [];
+      let failure: string | null = null;
+      for (const entry of batch) {
+        const outcome = await kernelRunQuietly(context, studio, datamodel, entry.code, options);
+        if (outcome?.ok === true) {
+          replayed.push(entry);
+          continue;
+        }
+        failure =
+          typeof outcome?.error === "string" ? outcome.error : "the replayed snippet failed";
+        break;
+      }
+      history.redo.splice(0, replayed.length + (failure ? 1 : 0));
+      restoreSnippets(key, replayed);
+      const base = { studio_id: studio, datamodel_type: datamodel, mode: "replay" as const };
+      if (!failure) {
+        return textResult(JSON.stringify({ ...base, ok: true, redone: replayed.length }, null, 2));
+      }
+      const error =
+        replayed.length === 0
+          ? `Redo failed: ${failure}`
+          : `Redo stopped after ${replayed.length} of ${batch.length} snippets: ${failure}`;
+      return textResult(
+        JSON.stringify({ ...base, ok: false, error, redone: replayed.length }, null, 2),
+        true,
+      );
+    }
+  }
+
   const method = direction === "undo" ? "Undo" : "Redo";
   const can = direction === "undo" ? "GetCanUndo" : "GetCanRedo";
   const field = direction === "undo" ? "undone" : "redone";
@@ -793,7 +1008,7 @@ for _ = 1, ${steps} do
   if not history:${can}() then break end
 end
 return __bmJson({ ok = true, ${field} = done })
-`.replace(/\n/g, "\n");
+`;
   // The undo script needs the encoder, because Studio drops non-array table keys.
   const script = `${LUAU_JSON_ENCODER}\n${code}`;
   const result = await context.callTool(
@@ -804,17 +1019,21 @@ return __bmJson({ ok = true, ${field} = done })
   const error = mcpError(result);
   if (error) return errorResult(error);
   const data = mcpData(result);
-  return textResult(
-    JSON.stringify(
-      {
-        studio_id: studio,
-        datamodel_type: datamodel,
-        ...(data && typeof data === "object" ? data : { result: data }),
-      },
-      null,
-      2,
-    ),
-  );
+  const response: Record<string, unknown> = {
+    studio_id: studio,
+    datamodel_type: datamodel,
+    ...(data && typeof data === "object" ? (data as Record<string, unknown>) : { result: data }),
+  };
+  if (direction === "undo" && response.ok === true && Number(response.undone) > 0) {
+    // Compare the DataModel to each snippet's fingerprint: only entries Studio really
+    // reverted move to the redo stack, so a foreign edit that got undone is not
+    // replayed as if BloxMind had made it.
+    const quiet = await kernelRunQuietly(context, studio, datamodel, "return nil", options);
+    const fingerprint = typeof quiet?.fingerprint === "string" ? quiet.fingerprint : null;
+    const moved = markUndoneSnippets(key, fingerprint, Number(response.undone));
+    if (moved.length > 0) response.redo_available = moved.length;
+  }
+  return textResult(JSON.stringify(response, null, 2));
 }
 
 function toolSignature(tool: Tool): string {
@@ -1378,7 +1597,7 @@ export const BLOXMIND_TOOLS: readonly Tool[] = [
   {
     name: "bloxmind_undo",
     description:
-      "Undo the last Studio change (or several), using Studio's own undo history. BloxMind's kernel records each snippet as a waypoint, so after a destructive stage fails halfway, undo it before fixing the cause and retrying. This can also undo the user's last manual edit, so use it only when a build stage failed.",
+      "Undo the last Studio change (or several), using Studio's own undo history. After a destructive stage fails halfway, undo it before fixing the cause and retrying. The snippets BloxMind ran are kept so bloxmind_redo can replay them, because Studio's own redo stack does not survive the next tool call. This can also undo the user's last manual edit, so use it only when a build stage failed.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1396,7 +1615,7 @@ export const BLOXMIND_TOOLS: readonly Tool[] = [
   {
     name: "bloxmind_redo",
     description:
-      "Redo the last Studio change that was undone, using Studio's own undo history.",
+      "Redo the last change that bloxmind_undo reverted. BloxMind replays the snippet it ran, since Studio's redo stack is cleared between calls; otherwise it falls back to Studio's own redo history.",
     inputSchema: {
       type: "object",
       properties: {

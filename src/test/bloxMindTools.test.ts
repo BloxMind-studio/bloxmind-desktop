@@ -6,6 +6,7 @@ import {
   BLOXMIND_TOOLS,
   type BloxMindToolContext,
   callBloxMindTool,
+  LUAU_KERNEL_SOURCE,
   type StudioMcpBrokerResource,
   type StudioMcpUpstream,
   startStudioMcpBroker,
@@ -75,6 +76,21 @@ function kernelUpstream(options: { status?: CallToolResult; envelope?: unknown }
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
   await Promise.all(cleanups.splice(0).map((cleanup) => cleanup()));
+});
+
+describe("luau kernel source", () => {
+  it("binds the __index key instead of the environment table", () => {
+    // Lua calls __index(table, key); a one-parameter lookup made every global miss.
+    expect(LUAU_KERNEL_SOURCE).toContain("kernelLookup(_, key)");
+  });
+
+  it("fingerprints the DataModel around each snippet so redo can track changed code", () => {
+    expect(LUAU_KERNEL_SOURCE).toContain('kernelLookup(nil, "game")');
+    expect(LUAU_KERNEL_SOURCE).toContain("local before = Kernel.fingerprint()");
+    expect(LUAU_KERNEL_SOURCE).toContain("local after = Kernel.fingerprint()");
+    expect(LUAU_KERNEL_SOURCE).toContain("fingerprint_before = before");
+    expect(LUAU_KERNEL_SOURCE).not.toContain("Kernel.lastFingerprint");
+  });
 });
 
 describe("bloxmind_luau", () => {
@@ -361,6 +377,104 @@ describe("bloxmind_undo", () => {
     const call = callTool.mock.calls[0] as unknown as [string, { code: string }];
     expect(call[1].code).toContain("for _ = 1, 2 do");
     expect(call[1].code).toContain("history:Undo()");
+  });
+});
+
+describe("bloxmind_redo replay", () => {
+  /** Fake Studio: makePart() changes F0 -> F1; "return nil" reports the post-undo hash. */
+  function redoUpstream(afterUndoFingerprint: string) {
+    const calls: FakeCall[] = [];
+    const callTool = vi.fn(async (name: string, args: Record<string, unknown>) => {
+      calls.push({ name, args });
+      if (name === "list_roblox_studios") return STUDIOS;
+      const code = String(args.code ?? "");
+      if (isKernelStatus(code)) return text("ready");
+      if (code.includes("loaded.run")) {
+        if (code.includes("makePart()")) {
+          return text({
+            ok: true,
+            calls: 1,
+            logs: [],
+            result: null,
+            changed: true,
+            fingerprint: "F1",
+            fingerprint_before: "F0",
+          });
+        }
+        if (code.includes("return nil")) {
+          return text({
+            ok: true,
+            calls: 9,
+            logs: [],
+            result: null,
+            changed: false,
+            fingerprint: afterUndoFingerprint,
+            fingerprint_before: "F1",
+          });
+        }
+        return text({
+          ok: true,
+          calls: 2,
+          logs: [],
+          result: 1,
+          changed: false,
+          fingerprint: "F1",
+          fingerprint_before: "F1",
+        });
+      }
+      if (code.includes("history:Undo()")) return text({ ok: true, undone: 1 });
+      if (code.includes("history:Redo()")) {
+        return text({ ok: false, error: "Nothing to redo.", canRedo: false });
+      }
+      return text("direct");
+    });
+    const replayCount = () =>
+      calls.filter(
+        (call) =>
+          String(call.args.code).includes("loaded.run") &&
+          String(call.args.code).includes("makePart()"),
+      ).length;
+    return { calls, callTool, replayCount };
+  }
+
+  it("replays the undone snippet because Studio's redo stack does not survive the call", async () => {
+    const upstream = redoUpstream("F0");
+    const ctx = context(upstream.callTool);
+    const studio = "redo-replay-1";
+
+    await callBloxMindTool("bloxmind_luau", { code: "makePart()", studio_id: studio }, ctx);
+    // A read-only snippet must not enter the snippet history.
+    await callBloxMindTool("bloxmind_luau", { code: "return 1", studio_id: studio }, ctx);
+
+    const undone = await callBloxMindTool("bloxmind_undo", { steps: 1, studio_id: studio }, ctx);
+    expect(bodyOf(undone)).toMatchObject({ ok: true, undone: 1, redo_available: 1 });
+
+    const redone = await callBloxMindTool("bloxmind_redo", { steps: 1, studio_id: studio }, ctx);
+    expect(bodyOf(redone)).toMatchObject({ ok: true, redone: 1, mode: "replay" });
+    // Once for the original build, once for the replay; no Studio Redo() call.
+    expect(upstream.replayCount()).toBe(2);
+    expect(upstream.calls.some((call) => String(call.args.code).includes("history:Redo()"))).toBe(
+      false,
+    );
+  });
+
+  it("does not replay when the undo reverted a foreign edit", async () => {
+    const upstream = redoUpstream("FX");
+    const ctx = context(upstream.callTool);
+    const studio = "redo-foreign-1";
+
+    await callBloxMindTool("bloxmind_luau", { code: "makePart()", studio_id: studio }, ctx);
+
+    const undone = await callBloxMindTool("bloxmind_undo", { steps: 1, studio_id: studio }, ctx);
+    expect(bodyOf(undone)).toMatchObject({ ok: true, undone: 1 });
+    expect(bodyOf(undone).redo_available).toBeUndefined();
+
+    const redone = await callBloxMindTool("bloxmind_redo", { steps: 1, studio_id: studio }, ctx);
+    expect(bodyOf(redone)).toMatchObject({ ok: false, error: "Nothing to redo." });
+    expect(upstream.replayCount()).toBe(1);
+    expect(upstream.calls.some((call) => String(call.args.code).includes("history:Redo()"))).toBe(
+      true,
+    );
   });
 });
 
