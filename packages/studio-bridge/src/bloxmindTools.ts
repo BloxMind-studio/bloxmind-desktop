@@ -18,7 +18,78 @@ import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
 
 const KERNEL_FOLDER = "BloxMindTools";
 const KERNEL_NAME = "LuauKernel";
-const KERNEL_VERSION = "1";
+const KERNEL_VERSION = "2";
+
+/**
+ * Globals the kernel environment must expose to snippets. The same list is used
+ * to capture the host environment inside the wrapper, because some Studio builds
+ * run required modules without game/workspace/pcall in their global table.
+ */
+const KERNEL_GLOBAL_NAMES = [
+  "game",
+  "workspace",
+  "script",
+  "pcall",
+  "xpcall",
+  "error",
+  "assert",
+  "pairs",
+  "ipairs",
+  "next",
+  "select",
+  "type",
+  "typeof",
+  "tostring",
+  "tonumber",
+  "setmetatable",
+  "getmetatable",
+  "rawget",
+  "rawset",
+  "rawequal",
+  "unpack",
+  "print",
+  "warn",
+  "require",
+  "task",
+  "wait",
+  "spawn",
+  "delay",
+  "tick",
+  "time",
+  "string",
+  "table",
+  "math",
+  "os",
+  "coroutine",
+  "utf8",
+  "bit32",
+  "Instance",
+  "Enum",
+  "Vector2",
+  "Vector3",
+  "CFrame",
+  "Color3",
+  "BrickColor",
+  "UDim",
+  "UDim2",
+  "Rect",
+  "Ray",
+  "Region3",
+  "TweenInfo",
+  "NumberRange",
+  "NumberSequence",
+  "NumberSequenceKeypoint",
+  "ColorSequence",
+  "ColorSequenceKeypoint",
+  "PhysicalProperties",
+  "Random",
+  "DateTime",
+  "RaycastParams",
+  "OverlapParams",
+] as const;
+
+const KERNEL_GLOBAL_TABLE = KERNEL_GLOBAL_NAMES.map((name) => `  ${name} = ${name},`).join("\n");
+
 const MAX_SCRIPT_BYTES = 2 * 1024 * 1024;
 
 export interface BloxMindToolCallOptions {
@@ -269,11 +340,70 @@ export const LUAU_KERNEL_SOURCE = `-- BloxMind persistent Luau kernel (v${KERNEL
 local Kernel = {}
 Kernel.version = "${KERNEL_VERSION}"
 Kernel.calls = 0
-Kernel.env = Kernel.env or setmetatable({}, { __index = _G })
+
+-- The snippet environment must inherit the plugin's globals (game, workspace,
+-- Instance, pcall...). In some Studio builds _G is nil even though getfenv works,
+-- and a bare {__index = _G} then leaves snippets with plain Lua and no DataModel.
+-- Capture the real environment, and keep an explicit fallback for the globals the
+-- kernel itself depends on.
+local hostEnv = nil
+do
+  local ok, env = false, nil
+  if type(getfenv) == "function" then
+    ok, env = pcall(getfenv, 1)
+  end
+  if (not ok or type(env) ~= "table") and type(_G) == "table" then
+    env = _G
+  end
+  if type(env) == "table" then
+    hostEnv = env
+  end
+end
+
+local fallbackGlobals = {
+${KERNEL_GLOBAL_TABLE}
+}
+
+local function kernelLookup(key)
+  local host = Kernel.host
+  if host ~= nil then
+    local value = host[key]
+    if value ~= nil then return value end
+  end
+  if hostEnv ~= nil then
+    local value = hostEnv[key]
+    if value ~= nil then return value end
+  end
+  return fallbackGlobals[key]
+end
+
+local function kernelNewEnv()
+  return setmetatable({}, { __index = kernelLookup })
+end
+
+-- The wrapper passes the globals from the execute_luau host on every call, because
+-- some Studio builds load required modules with a stripped global table (no game,
+-- workspace or pcall) even though the host code itself has them.
+function Kernel.setHost(host)
+  if type(host) ~= "table" then return end
+  Kernel.host = host
+  Kernel.hasDataModel = host.game ~= nil and host.workspace ~= nil
+end
+
+Kernel.hasDataModel = game ~= nil and workspace ~= nil
+Kernel.env = Kernel.env or kernelNewEnv()
 ${LUAU_JSON_ENCODER}
 function Kernel.run(code)
   Kernel.calls += 1
   local logs = {}
+  if not Kernel.hasDataModel then
+    return __bmJson({
+      ok = false,
+      phase = "environment",
+      error = "The kernel has no DataModel globals (game/workspace). This Studio build strips the environment of required modules.",
+      logs = logs,
+    })
+  end
   local env = Kernel.env
   env.print = function(...)
     local pieces = {}
@@ -300,7 +430,7 @@ function Kernel.run(code)
     return __bmJson({ ok = false, phase = "compile", error = tostring(compileError), logs = logs })
   end
   setfenv(compile, env)
-  local history = game:GetService("ChangeHistoryService")
+  local history = kernelLookup("game"):GetService("ChangeHistoryService")
   local recording = nil
   pcall(function()
     recording = history:TryBeginRecording("BloxMind snippet")
@@ -338,11 +468,12 @@ function Kernel.run(code)
   })
 end
 function Kernel.reset()
-  Kernel.env = setmetatable({}, { __index = _G })
+  Kernel.env = kernelNewEnv()
   Kernel.calls = 0
   return __bmJson({ ok = true })
 end
-Kernel.available = type(loadstring) == "function" and type(setfenv) == "function"
+Kernel.available = type(loadstring) == "function"
+  and type(setfenv) == "function"
 if not Kernel.available then
   function Kernel.run()
     return __bmJson({
@@ -435,6 +566,10 @@ if not kernel then return "__BLOXMIND_NO_KERNEL__" end
 local ok, loaded = pcall(require, kernel)
 if not ok then return "__BLOXMIND_REQUIRE_FAILED__" .. tostring(loaded) end
 if type(loaded) ~= "table" or type(loaded.run) ~= "function" then return "__BLOXMIND_BAD_KERNEL__" end
+local host = {
+${KERNEL_GLOBAL_TABLE}
+}
+if type(loaded.setHost) == "function" then loaded.setHost(host) end
 ${
   reset
     ? "return loaded.reset()"
@@ -740,16 +875,39 @@ end
 
 local startedAt = tick()
 local scope = resolvePath(args.scope)
+local ignored = {}
+for _, path in ipairs(args.ignore or {}) do
+  local ok, instance = pcall(resolvePath, path)
+  if ok and instance then ignored[#ignored + 1] = instance end
+end
+local function isIgnored(instance)
+  for _, root in ipairs(ignored) do
+    if instance == root or instance:IsDescendantOf(root) then return true end
+  end
+  return false
+end
+
 local parts = {}
 local truncatedParts = false
 for _, descendant in ipairs(scope:GetDescendants()) do
-  if descendant:IsA("BasePart") and not descendant:IsA("Terrain") then
+  if descendant:IsA("BasePart") and not descendant:IsA("Terrain") and not isIgnored(descendant) then
     if #parts >= args.maxParts then
       truncatedParts = true
       break
     end
     parts[#parts + 1] = descendant
   end
+end
+
+-- Kit-built scenes put one part per material inside a single Model, so shells of the
+-- same building legitimately interpenetrate. Overlaps default to ignoring those.
+local function assemblyOf(part)
+  local current = part
+  while current and current ~= game do
+    if current:IsA("Model") then return current end
+    current = current.Parent
+  end
+  return nil
 end
 
 local function boxOf(part)
@@ -803,9 +961,12 @@ local function isRightAngled(part)
   return near(rx) and near(ry) and near(rz)
 end
 
--- A pair of axis-aligned boxes can z-fight only when the same-facing faces are coplanar
--- (both minima or both maxima on one axis) and the other two axes overlap.
-local function zfightFace(a, b)
+-- A pair of axis-aligned boxes can z-fight when two faces with the *same* normal are
+-- coplanar (both minima or both maxima on one axis) and the other two axes overlap.
+-- Opposite-facing coplanar faces are just two surfaces touching (adjacent paving,
+-- stacked parts); they do not flicker, so they are counted separately and left out
+-- of the actionable list. The area is the actual shared face overlap, not the plane.
+local function coplanarFace(a, b)
   for _, axis in ipairs({ "X", "Y", "Z" }) do
     local other1, other2 = "Y", "Z"
     if axis == "Y" then other1, other2 = "X", "Z" end
@@ -816,11 +977,20 @@ local function zfightFace(a, b)
       local sameMin = math.abs(axisValue(a.min, axis) - axisValue(b.min, axis)) <= 0.01
       local sameMax = math.abs(axisValue(a.max, axis) - axisValue(b.max, axis)) <= 0.01
       if sameMin or sameMax then
-        return axis, sameMin and "min" or "max", overlap1 * overlap2
+        return axis, "same_normal", overlap1 * overlap2
+      end
+      local opposite = math.abs(axisValue(a.min, axis) - axisValue(b.max, axis)) <= 0.01
+        or math.abs(axisValue(a.max, axis) - axisValue(b.min, axis)) <= 0.01
+      if opposite then
+        return axis, "opposite_normal", overlap1 * overlap2
       end
     end
   end
   return nil
+end
+
+local function isOpaque(part)
+  return part.Transparency < 0.99
 end
 
 local CELL = 16
@@ -859,6 +1029,7 @@ local overlapPairs = {}
 local overlapCount = 0
 local zfightPairs = {}
 local zfightCount = 0
+local adjacentCoplanar = 0
 local rotatedSkipped = 0
 local minOverlap = args.minOverlap
 local eps = 0.05
@@ -869,41 +1040,48 @@ local function consider(i, j)
   if checkedPairs[key] then return end
   checkedPairs[key] = true
   local a, b = boxes[i], boxes[j]
-  if not intersects(a, b, eps) and not zfightFace(a, b) then return end
+  if not intersects(a, b, eps) and not coplanarFace(a, b) then return end
   local partA, partB = parts[i], parts[j]
   if partA:IsAncestorOf(partB) or partB:IsAncestorOf(partA) then return end
   if wants("overlaps") and intersects(a, b, eps) then
-    local dx, dy, dz = overlapLength(a, b, "X"), overlapLength(a, b, "Y"), overlapLength(a, b, "Z")
-    local volume = dx * dy * dz
-    if volume >= minOverlap then
-      overlapCount += 1
-      if #overlapPairs < args.maxPairs then
-        overlapPairs[#overlapPairs + 1] = {
-          a = partA:GetFullName(),
-          b = partB:GetFullName(),
-          volume = math.floor(volume * 1000 + 0.5) / 1000,
-          overlap = {
-            math.floor(dx * 1000 + 0.5) / 1000,
-            math.floor(dy * 1000 + 0.5) / 1000,
-            math.floor(dz * 1000 + 0.5) / 1000,
-          },
-        }
+    local sameAssembly = assemblyOf(partA) ~= nil and assemblyOf(partA) == assemblyOf(partB)
+    if not (args.ignoreSameModel and sameAssembly) then
+      local dx, dy, dz = overlapLength(a, b, "X"), overlapLength(a, b, "Y"), overlapLength(a, b, "Z")
+      local volume = dx * dy * dz
+      if volume >= minOverlap then
+        overlapCount += 1
+        if #overlapPairs < args.maxPairs then
+          overlapPairs[#overlapPairs + 1] = {
+            a = partA:GetFullName(),
+            b = partB:GetFullName(),
+            volume = math.floor(volume * 1000 + 0.5) / 1000,
+            overlap = {
+              math.floor(dx * 1000 + 0.5) / 1000,
+              math.floor(dy * 1000 + 0.5) / 1000,
+              math.floor(dz * 1000 + 0.5) / 1000,
+            },
+          }
+        end
       end
     end
   end
-  if wants("zfighting") then
+  if wants("zfighting") and isOpaque(partA) and isOpaque(partB) then
     if isRightAngled(partA) and isRightAngled(partB) then
-      local axis, face, area = zfightFace(a, b)
+      local axis, face, area = coplanarFace(a, b)
       if axis then
-        zfightCount += 1
-        if #zfightPairs < args.maxPairs then
-          zfightPairs[#zfightPairs + 1] = {
-            a = partA:GetFullName(),
-            b = partB:GetFullName(),
-            axis = axis,
-            face = face,
-            area = math.floor(area * 1000 + 0.5) / 1000,
-          }
+        if face == "same_normal" then
+          zfightCount += 1
+          if #zfightPairs < args.maxPairs then
+            zfightPairs[#zfightPairs + 1] = {
+              a = partA:GetFullName(),
+              b = partB:GetFullName(),
+              axis = axis,
+              face = face,
+              area = math.floor(area * 1000 + 0.5) / 1000,
+            }
+          end
+        else
+          adjacentCoplanar += 1
         end
       end
     else
@@ -967,27 +1145,50 @@ local floating = {}
 local floatingCount = 0
 local floatChecks = 0
 if wants("floating") then
+  -- Judge support per assembly, not per part: a bin lid sits on its bin and a
+  -- roof sits on walls, so only the lowest part of each Model needs ground below.
+  local floatGroups = {}
+  local floatGroupOrder = {}
+  for index, part in ipairs(parts) do
+    local assembly = assemblyOf(part)
+    local key = assembly or part
+    local group = floatGroups[key]
+    if not group then
+      group = {
+        model = assembly,
+        lowest = index,
+        name = assembly and assembly:GetFullName() or part:GetFullName(),
+      }
+      floatGroups[key] = group
+      floatGroupOrder[#floatGroupOrder + 1] = group
+    end
+    if boxes[index].min.Y < boxes[group.lowest].min.Y then
+      group.lowest = index
+    end
+  end
+
   local params = RaycastParams.new()
   params.FilterType = Enum.RaycastFilterType.Exclude
   params.IgnoreWater = true
-  for index, part in ipairs(parts) do
+  for _, group in ipairs(floatGroupOrder) do
     if floatChecks >= args.maxFloatChecks then break end
     floatChecks += 1
+    local index = group.lowest
+    local part = parts[index]
     local box = boxes[index]
-    local origin = Vector3.new(
-      (box.min.X + box.max.X) * 0.5,
-      box.min.Y - 0.05,
-      (box.min.Z + box.max.Z) * 0.5
-    )
-    params.FilterDescendantsInstances = { part }
-    local hit = workspace:Raycast(origin, Vector3.new(0, -args.maxDrop, 0), params)
+    local center = (box.min + box.max) * 0.5
+    local halfHeight = (box.max.Y - box.min.Y) * 0.5
+    params.FilterDescendantsInstances = { group.model or part }
+    local reach = halfHeight + args.maxDrop
+    local hit = workspace:Raycast(center, Vector3.new(0, -reach, 0), params)
     if not hit then
       local ok, touching = pcall(function() return part:GetTouchingParts() end)
       if not (ok and #touching > 0) then
         floatingCount += 1
         if #floating < args.maxPairs then
           floating[#floating + 1] = {
-            path = part:GetFullName(),
+            path = group.name,
+            part = part:GetFullName(),
             anchored = part.Anchored,
             canCollide = part.CanCollide,
             bottom = math.floor(box.min.Y * 100 + 0.5) / 100,
@@ -1023,6 +1224,7 @@ return __bmJson({
     count = overlapCount,
     pairs = overlapPairs,
     truncated = overlapCount > #overlapPairs,
+    ignore_same_model = args.ignoreSameModel,
   },
   duplicates = {
     count = duplicateCount,
@@ -1034,6 +1236,7 @@ return __bmJson({
     pairs = zfightPairs,
     truncated = zfightCount > #zfightPairs,
     rotated_pairs_skipped = rotatedSkipped,
+    adjacent_coplanar = adjacentCoplanar,
   },
   floating = {
     count = floatingCount,
@@ -1068,9 +1271,14 @@ function geometryArgs(args: Record<string, unknown>): Record<string, unknown> {
   };
   const min = triple(bounds?.min);
   const max = triple(bounds?.max);
+  const ignore = Array.isArray(args.ignore)
+    ? args.ignore.filter((value): value is string => typeof value === "string" && value.trim().length > 0)
+    : [];
   return {
     scope: typeof args.scope === "string" && args.scope.trim() ? args.scope.trim() : "workspace",
     checks,
+    ignore,
+    ignoreSameModel: args.ignore_same_model !== false,
     maxPairs: Number.isInteger(maxPairs) ? Math.min(Math.max(maxPairs, 1), 500) : 40,
     minOverlap: Number.isFinite(minOverlap) ? Math.max(minOverlap, 0) : 0.1,
     maxDrop: Number.isFinite(maxDrop) ? Math.min(Math.max(maxDrop, 0.05), 5000) : 1,
@@ -1111,13 +1319,19 @@ export const BLOXMIND_TOOLS: readonly Tool[] = [
   {
     name: "bloxmind_geometry_qa",
     description:
-      "Audit built geometry numerically and return compact JSON: overlapping part pairs (with overlap volume), duplicate parts, coplanar z-fighting faces, unsupported/floating parts, and parts outside optional bounds. Run it after assembling a scene instead of hand-rolling AABB math, then fix what it reports before calling the build done.",
+      "Audit built geometry numerically and return compact JSON: overlapping part pairs (with overlap volume), duplicate parts, coplanar same-normal z-fighting faces, unsupported assemblies, and parts outside optional bounds. Run it after assembling a scene instead of hand-rolling AABB math, then fix what it reports before calling the build done. Overlaps inside one Model (kit shells) are ignored by default; floating is judged per Model from its lowest part.",
     inputSchema: {
       type: "object",
       properties: {
         scope: {
           type: "string",
           description: 'Dot path to audit, such as "workspace" or "workspace.City". Defaults to workspace.',
+        },
+        ignore: {
+          type: "array",
+          items: { type: "string" },
+          description:
+            'Dot paths to skip entirely, such as ["workspace.City.Boundary"] or ["workspace.City.Debug"].',
         },
         checks: {
           type: "array",
@@ -1141,9 +1355,15 @@ export const BLOXMIND_TOOLS: readonly Tool[] = [
           type: "number",
           description: "Minimum overlap volume in cubic studs to report (default 0.1).",
         },
+        ignore_same_model: {
+          type: "boolean",
+          description:
+            "Skip overlaps between parts in the same Model (default true; kit shells legitimately interpenetrate). Set false to see every overlap.",
+        },
         max_drop: {
           type: "number",
-          description: "How far below a part to look for support before calling it floating (default 1 stud).",
+          description:
+            "Gap below an assembly's lowest part still counted as support (default 1 stud).",
         },
         studio_id: { type: "string", description: "Target Studio. Omit when only one is open." },
         datamodel_type: {

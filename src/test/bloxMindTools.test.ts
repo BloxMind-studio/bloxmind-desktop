@@ -200,6 +200,20 @@ describe("bloxmind_luau", () => {
     expect(upstream.calls.at(-1)?.args.code).toContain("loaded.reset()");
   });
 
+  it("passes the host DataModel globals into the kernel", async () => {
+    const upstream = kernelUpstream({ envelope: { ok: true } });
+    await callBloxMindTool(
+      "bloxmind_luau",
+      { code: "return workspace.Name", studio_id: "s12" },
+      context(upstream.callTool),
+    );
+
+    const code = String(upstream.calls.at(-1)?.args.code);
+    expect(code).toContain("loaded.setHost(host)");
+    expect(code).toContain("game = game");
+    expect(code).toContain("workspace = workspace");
+  });
+
   it("refuses a path outside the workspace", async () => {
     const workspace = await mkdtemp(join(tmpdir(), "bloxmind-scripts-"));
     cleanups.push(() => rm(workspace, { recursive: true, force: true }));
@@ -231,6 +245,27 @@ describe("bloxmind_geometry_qa", () => {
     expect(call[1].code).toContain('["scope"] = "workspace.City"');
     expect(call[1].code).toContain('["checks"] = {"overlaps"}');
     expect(call[1].code).toContain('["maxPairs"] = 8');
+    expect(call[1].code).toContain('["ignoreSameModel"] = true');
+    expect(call[1].code).toContain('["ignore"] = {}');
+  });
+
+  it("passes ignore paths and can report same-model overlaps", async () => {
+    const callTool = vi.fn(async () => text({ overlaps: { count: 0 } }));
+
+    await callBloxMindTool(
+      "bloxmind_geometry_qa",
+      {
+        checks: ["overlaps"],
+        ignore: ["workspace.City.Boundary"],
+        ignore_same_model: false,
+        studio_id: "s9",
+      },
+      context(callTool),
+    );
+
+    const call = callTool.mock.calls[0] as unknown as [string, { code: string }];
+    expect(call[1].code).toContain('["ignore"] = {"workspace.City.Boundary"}');
+    expect(call[1].code).toContain('["ignoreSameModel"] = false');
   });
 
   it("passes world bounds through to the audit", async () => {
