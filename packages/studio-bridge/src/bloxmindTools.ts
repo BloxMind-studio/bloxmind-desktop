@@ -1507,6 +1507,575 @@ function geometryArgs(args: Record<string, unknown>): Record<string, unknown> {
   };
 }
 
+const SCENE_RESOLVE_PATH = `
+local function resolvePath(path)
+  local current = game
+  local first = true
+  for part in string.gmatch(path, "[^%.]+") do
+    if first and part == "game" then
+      first = false
+    else
+      local nextInstance = nil
+      if first and part == "workspace" then
+        nextInstance = workspace
+      else
+        nextInstance = current:FindFirstChild(part)
+        if not nextInstance and first and current == game then
+          local serviceName = string.upper(string.sub(part, 1, 1)) .. string.sub(part, 2)
+          local ok, service = pcall(function() return game:GetService(serviceName) end)
+          if ok then nextInstance = service end
+        end
+      end
+      if not nextInstance then error("Not found: " .. path) end
+      current = nextInstance
+      first = false
+    end
+  end
+  return current
+end
+`;
+
+/** Retints glass/window parts so imported buildings stop reading as black holes. */
+const WINDOWS_FIX = `
+local args = __BLOXMIND_WINDOWS_ARGS__
+${LUAU_JSON_ENCODER}
+${SCENE_RESOLVE_PATH}
+local scope = resolvePath(args.scope)
+local tint = Color3.fromRGB(args.tint[1], args.tint[2], args.tint[3])
+local matched = 0
+local updated = 0
+local skippedTransparent = 0
+local samples = {}
+for _, instance in ipairs(scope:GetDescendants()) do
+  if instance:IsA("BasePart") and not instance:IsA("Terrain") then
+    local lower = string.lower(instance.Name)
+    local named = string.find(lower, "window", 1, true) or string.find(lower, "glass", 1, true)
+    if instance.Material == Enum.Material.Glass or named then
+      if instance.Transparency > 0.9 then
+        skippedTransparent += 1
+      else
+        matched += 1
+        local same = instance.Color == tint
+          and math.abs(instance.Transparency - args.transparency) < 0.001
+          and math.abs(instance.Reflectance - args.reflectance) < 0.001
+        instance.Color = tint
+        instance.Transparency = args.transparency
+        instance.Reflectance = args.reflectance
+        if not same then
+          updated += 1
+          if #samples < 5 then samples[#samples + 1] = instance:GetFullName() end
+        end
+      end
+    end
+  end
+end
+return __bmJson({
+  matched = matched,
+  updated = updated,
+  skippedTransparent = skippedTransparent,
+  tint = args.tint,
+  transparency = args.transparency,
+  reflectance = args.reflectance,
+  samples = samples,
+})
+`;
+
+interface LightingPreset {
+  clockTime: number;
+  brightness: number;
+  ambient: [number, number, number];
+  outdoorAmbient: [number, number, number];
+  environmentDiffuseScale: number;
+  exposureCompensation: number;
+  fogColor: [number, number, number];
+  fogStart: number;
+  fogEnd: number;
+  atmosphere: {
+    density: number;
+    haze: number;
+    glare: number;
+    offset: number;
+    color: [number, number, number];
+    decay: [number, number, number];
+  };
+}
+
+/** Named lighting moods for any map category; golden_hour is the city-tested default. */
+const LIGHTING_PRESETS: Record<string, LightingPreset> = {
+  golden_hour: {
+    clockTime: 17.4,
+    brightness: 2.6,
+    ambient: [51, 54, 64],
+    outdoorAmbient: [87, 89, 102],
+    environmentDiffuseScale: 0.65,
+    exposureCompensation: 0.12,
+    fogColor: [184, 202, 219],
+    fogStart: 350,
+    fogEnd: 1700,
+    atmosphere: {
+      density: 0.28,
+      haze: 2.4,
+      glare: 0.3,
+      offset: 0.25,
+      color: [217, 212, 199],
+      decay: [115, 120, 133],
+    },
+  },
+  midday: {
+    clockTime: 13,
+    brightness: 2.4,
+    ambient: [70, 72, 80],
+    outdoorAmbient: [110, 112, 120],
+    environmentDiffuseScale: 0.55,
+    exposureCompensation: 0,
+    fogColor: [200, 214, 228],
+    fogStart: 500,
+    fogEnd: 5000,
+    atmosphere: {
+      density: 0.22,
+      haze: 1.2,
+      glare: 0.12,
+      offset: 0,
+      color: [204, 212, 224],
+      decay: [120, 130, 145],
+    },
+  },
+  dawn: {
+    clockTime: 7.3,
+    brightness: 2,
+    ambient: [64, 58, 66],
+    outdoorAmbient: [96, 84, 92],
+    environmentDiffuseScale: 0.5,
+    exposureCompensation: 0.05,
+    fogColor: [214, 186, 176],
+    fogStart: 250,
+    fogEnd: 1300,
+    atmosphere: {
+      density: 0.3,
+      haze: 2.8,
+      glare: 0.45,
+      offset: 0.3,
+      color: [232, 196, 178],
+      decay: [150, 120, 120],
+    },
+  },
+  overcast: {
+    clockTime: 12.5,
+    brightness: 1.5,
+    ambient: [96, 98, 104],
+    outdoorAmbient: [118, 120, 126],
+    environmentDiffuseScale: 0.85,
+    exposureCompensation: -0.05,
+    fogColor: [178, 182, 188],
+    fogStart: 150,
+    fogEnd: 850,
+    atmosphere: {
+      density: 0.42,
+      haze: 3.2,
+      glare: 0,
+      offset: 0,
+      color: [190, 194, 200],
+      decay: [140, 144, 150],
+    },
+  },
+  dusk: {
+    clockTime: 18.7,
+    brightness: 1.7,
+    ambient: [44, 42, 56],
+    outdoorAmbient: [76, 66, 74],
+    environmentDiffuseScale: 0.4,
+    exposureCompensation: 0,
+    fogColor: [198, 160, 142],
+    fogStart: 300,
+    fogEnd: 1500,
+    atmosphere: {
+      density: 0.3,
+      haze: 2.2,
+      glare: 0.55,
+      offset: 0.35,
+      color: [238, 178, 140],
+      decay: [170, 110, 100],
+    },
+  },
+  night: {
+    clockTime: 0.2,
+    brightness: 0.7,
+    ambient: [22, 26, 38],
+    outdoorAmbient: [34, 40, 56],
+    environmentDiffuseScale: 0.25,
+    exposureCompensation: 0.1,
+    fogColor: [70, 82, 104],
+    fogStart: 120,
+    fogEnd: 800,
+    atmosphere: {
+      density: 0.35,
+      haze: 2,
+      glare: 0.2,
+      offset: 0,
+      color: [120, 135, 165],
+      decay: [60, 70, 95],
+    },
+  },
+};
+
+const LIGHTING_FIX = `
+local args = __BLOXMIND_LIGHTING_ARGS__
+${LUAU_JSON_ENCODER}
+local lighting = game:GetService("Lighting")
+local atmosphere = lighting:FindFirstChildOfClass("Atmosphere")
+if not atmosphere then
+  atmosphere = Instance.new("Atmosphere")
+  atmosphere.Parent = lighting
+end
+local preset = args.preset
+local applied = {}
+local errors = {}
+local function set(label, fn)
+  local ok, err = pcall(fn)
+  if ok then
+    applied[label] = true
+  else
+    errors[label] = tostring(err)
+  end
+end
+local function rgb(values)
+  return Color3.fromRGB(values[1], values[2], values[3])
+end
+set("ClockTime", function() lighting.ClockTime = preset.clockTime end)
+set("Brightness", function() lighting.Brightness = preset.brightness end)
+set("Ambient", function() lighting.Ambient = rgb(preset.ambient) end)
+set("OutdoorAmbient", function() lighting.OutdoorAmbient = rgb(preset.outdoorAmbient) end)
+set("EnvironmentDiffuseScale", function() lighting.EnvironmentDiffuseScale = preset.environmentDiffuseScale end)
+set("ExposureCompensation", function() lighting.ExposureCompensation = preset.exposureCompensation end)
+set("FogColor", function() lighting.FogColor = rgb(preset.fogColor) end)
+set("FogStart", function() lighting.FogStart = preset.fogStart end)
+set("FogEnd", function() lighting.FogEnd = preset.fogEnd end)
+local atmo = preset.atmosphere
+set("Atmosphere.Density", function() atmosphere.Density = atmo.density end)
+set("Atmosphere.Haze", function() atmosphere.Haze = atmo.haze end)
+set("Atmosphere.Glare", function() atmosphere.Glare = atmo.glare end)
+set("Atmosphere.Offset", function() atmosphere.Offset = atmo.offset end)
+set("Atmosphere.Color", function() atmosphere.Color = rgb(atmo.color) end)
+set("Atmosphere.Decay", function() atmosphere.Decay = rgb(atmo.decay) end)
+local function readNumber(getter)
+  local ok, value = pcall(getter)
+  return ok and value or nil
+end
+return __bmJson({
+  preset = args.name,
+  applied = applied,
+  errors = errors,
+  readback = {
+    clockTime = readNumber(function() return lighting.ClockTime end),
+    brightness = readNumber(function() return lighting.Brightness end),
+    fogEnd = readNumber(function() return lighting.FogEnd end),
+    outdoorAmbient = tostring(lighting.OutdoorAmbient),
+    atmosphereHaze = readNumber(function() return atmosphere.Haze end),
+  },
+})
+`;
+
+/** Removes explicit backdrop paths and (re)builds deterministic distant hill rings. */
+const HORIZON_FIX = `
+local args = __BLOXMIND_HORIZON_ARGS__
+${LUAU_JSON_ENCODER}
+${SCENE_RESOLVE_PATH}
+local removed = {}
+for _, path in ipairs(args.remove or {}) do
+  local ok, instance = pcall(resolvePath, path)
+  if ok and instance and instance ~= workspace and instance:IsDescendantOf(workspace) then
+    removed[#removed + 1] = instance:GetFullName()
+    instance:Destroy()
+  end
+end
+
+local hillsCreated = 0
+if args.hills then
+  local folder = workspace:FindFirstChild("BloxMindHorizon")
+  if not folder then
+    folder = Instance.new("Folder")
+    folder.Name = "BloxMindHorizon"
+    folder.Parent = workspace
+  end
+  for _, child in ipairs(folder:GetChildren()) do
+    if child.Name == "Hill" then child:Destroy() end
+  end
+
+  local rings
+  if args.style == "alpine" then
+    rings = {
+      { count = 16, radiusMin = 950, radiusMax = 1150, widthMin = 240, widthMax = 380, heightMin = 190, heightMax = 300, topMin = 80, topMax = 170, shadeMin = 0.36, shadeMax = 0.48 },
+      { count = 10, radiusMin = 1400, radiusMax = 1650, widthMin = 420, widthMax = 640, heightMin = 260, heightMax = 380, topMin = 120, topMax = 220, shadeMin = 0.52, shadeMax = 0.60 },
+    }
+  else
+    rings = {
+      { count = 14, radiusMin = 980, radiusMax = 1160, widthMin = 300, widthMax = 520, heightMin = 90, heightMax = 170, topMin = 34, topMax = 76, shadeMin = 0.38, shadeMax = 0.50 },
+      { count = 10, radiusMin = 1450, radiusMax = 1700, widthMin = 480, widthMax = 740, heightMin = 130, heightMax = 220, topMin = 60, topMax = 115, shadeMin = 0.52, shadeMax = 0.60 },
+    }
+  end
+
+  math.randomseed(20261209)
+  local function rand(minimum, maximum)
+    return minimum + math.random() * (maximum - minimum)
+  end
+  local centerX = args.center[1]
+  local centerZ = args.center[2]
+  for _, ring in ipairs(rings) do
+    for index = 1, ring.count do
+      local angle = (index / ring.count) * math.pi * 2 + rand(-0.11, 0.11)
+      local radius = rand(ring.radiusMin, ring.radiusMax)
+      local sizeY = rand(ring.heightMin, ring.heightMax)
+      local topY = rand(ring.topMin, ring.topMax)
+      local shade = rand(ring.shadeMin, ring.shadeMax)
+      local hill = Instance.new("Part")
+      hill.Shape = Enum.PartType.Ball
+      hill.Name = "Hill"
+      hill.Size = Vector3.new(rand(ring.widthMin, ring.widthMax), sizeY, rand(ring.widthMin, ring.widthMax))
+      hill.Color = Color3.new(shade - 0.04, shade + 0.05, shade - 0.02)
+      hill.Material = Enum.Material.SmoothPlastic
+      hill.Anchored = true
+      hill.CanCollide = false
+      hill.CastShadow = false
+      hill.Position = Vector3.new(centerX + math.cos(angle) * radius, topY - sizeY / 2, centerZ + math.sin(angle) * radius)
+      hill.Parent = folder
+      hillsCreated += 1
+    end
+  end
+end
+
+return __bmJson({
+  removed = removed,
+  hillsCreated = hillsCreated,
+  style = args.style,
+  center = args.center,
+})
+`;
+
+/**
+ * Adds a wedge roof over a model's bounding box, or seats parts that float above
+ * the parts they overlap. Axis-aligned assumption: rotated models approximate.
+ */
+const ROOF_FIX = `
+local args = __BLOXMIND_ROOF_ARGS__
+${LUAU_JSON_ENCODER}
+${SCENE_RESOLVE_PATH}
+local model = resolvePath(args.model)
+local parts = {}
+for _, descendant in ipairs(model:GetDescendants()) do
+  if descendant:IsA("BasePart") and not descendant:IsA("Terrain") then
+    parts[#parts + 1] = descendant
+  end
+end
+if #parts == 0 then error("Model has no parts: " .. args.model) end
+
+local function minX(part) return part.Position.X - part.Size.X / 2 end
+local function maxX(part) return part.Position.X + part.Size.X / 2 end
+local function minZ(part) return part.Position.Z - part.Size.Z / 2 end
+local function maxZ(part) return part.Position.Z + part.Size.Z / 2 end
+local function topOf(part) return part.Position.Y + part.Size.Y / 2 end
+local function bottomOf(part) return part.Position.Y - part.Size.Y / 2 end
+
+if args.mode == "seat" then
+  local seated = {}
+  for _ = 1, 2 do
+    local changed = false
+    for _, part in ipairs(parts) do
+      local bottom = bottomOf(part)
+      if bottom > 0.6 then
+        local supportTop = nil
+        for _, other in ipairs(parts) do
+          if other ~= part then
+            local otherTop = topOf(other)
+            if otherTop <= bottom + 0.05 and (supportTop == nil or otherTop > supportTop) then
+              local overlapX = math.min(maxX(part), maxX(other)) - math.max(minX(part), minX(other))
+              local overlapZ = math.min(maxZ(part), maxZ(other)) - math.max(minZ(part), minZ(other))
+              if overlapX > 0.1 and overlapZ > 0.1 then
+                supportTop = otherTop
+              end
+            end
+          end
+        end
+        if supportTop ~= nil then
+          local gap = bottom - supportTop
+          if gap > 0.25 and gap < 80 then
+            part.CFrame = part.CFrame - Vector3.new(0, gap, 0)
+            seated[#seated + 1] = part.Name .. " dropped " .. string.format("%.2f", gap)
+            changed = true
+          end
+        end
+      end
+    end
+    if not changed then break end
+  end
+  return __bmJson({ mode = "seat", seated = seated, count = #seated })
+end
+
+-- Remove roofs from earlier runs first, or the bounding box below would
+-- include them and each re-run would ratchet the new roof upward.
+for _, child in ipairs(model:GetChildren()) do
+  if string.sub(child.Name, 1, 12) == "BloxMindRoof" then child:Destroy() end
+end
+
+local bboxCFrame, bboxSize = model:GetBoundingBox()
+local centerX = bboxCFrame.Position.X
+local centerZ = bboxCFrame.Position.Z
+local topY = bboxCFrame.Position.Y + bboxSize.Y / 2
+local spanX = bboxSize.X + args.overhang * 2
+local spanZ = bboxSize.Z + args.overhang * 2
+local height = args.height
+if height <= 0 then
+  height = math.clamp(math.min(bboxSize.X, bboxSize.Z) * 0.32, 5, 22)
+end
+local material = Enum.Material.Slate
+local okMaterial, parsedMaterial = pcall(function() return Enum.Material[args.material] end)
+if okMaterial and parsedMaterial then material = parsedMaterial end
+local color = Color3.fromRGB(args.color[1], args.color[2], args.color[3])
+
+local created = {}
+local function wedge(name, size, cframe)
+  local part = Instance.new("WedgePart")
+  part.Name = name
+  part.Size = size
+  part.CFrame = cframe
+  part.Material = material
+  part.Color = color
+  part.Anchored = true
+  part.Parent = model
+  created[#created + 1] = name
+end
+
+local flip = CFrame.Angles(0, math.rad(180), 0)
+local halfTurn = CFrame.Angles(0, math.rad(90), 0)
+local negHalfTurn = CFrame.Angles(0, math.rad(-90), 0)
+local midY = topY + height / 2
+
+if spanX >= spanZ then
+  local runZ = spanZ / 2
+  wedge("BloxMindRoofSouth", Vector3.new(spanX, height, runZ), CFrame.new(centerX, midY, centerZ + runZ / 2) * flip)
+  wedge("BloxMindRoofNorth", Vector3.new(spanX, height, runZ), CFrame.new(centerX, midY, centerZ - runZ / 2))
+  if args.style == "hip" then
+    wedge("BloxMindRoofEast", Vector3.new(spanZ, height, runZ), CFrame.new(centerX + spanX / 2 - runZ / 2, midY, centerZ) * negHalfTurn)
+    wedge("BloxMindRoofWest", Vector3.new(spanZ, height, runZ), CFrame.new(centerX - spanX / 2 + runZ / 2, midY, centerZ) * halfTurn)
+  end
+else
+  local runX = spanX / 2
+  wedge("BloxMindRoofEast", Vector3.new(spanZ, height, runX), CFrame.new(centerX + runX / 2, midY, centerZ) * negHalfTurn)
+  wedge("BloxMindRoofWest", Vector3.new(spanZ, height, runX), CFrame.new(centerX - runX / 2, midY, centerZ) * halfTurn)
+  if args.style == "hip" then
+    local runZ = spanZ / 2
+    wedge("BloxMindRoofSouth", Vector3.new(spanX, height, runZ), CFrame.new(centerX, midY, centerZ + spanZ / 2 - runZ / 2) * flip)
+    wedge("BloxMindRoofNorth", Vector3.new(spanX, height, runZ), CFrame.new(centerX, midY, centerZ - spanZ / 2 + runZ / 2))
+  end
+end
+
+return __bmJson({
+  mode = "add",
+  style = args.style,
+  footprint = { spanX, spanZ },
+  topY = topY,
+  height = height,
+  created = created,
+})
+`;
+
+function rgbTriple(value: unknown, fallback: [number, number, number]): [number, number, number] {
+  if (!Array.isArray(value) || value.length !== 3) return fallback;
+  const numbers = value.map((channel) => Number(channel));
+  if (!numbers.every((channel) => Number.isFinite(channel))) return fallback;
+  return numbers.map(
+    (channel) => Math.min(255, Math.max(0, Math.round(channel))),
+  ) as [number, number, number];
+}
+
+function finiteNumber(value: unknown, fallback: number): number {
+  const number = Number(value);
+  return Number.isFinite(number) ? number : fallback;
+}
+
+function clampNumber(value: number, minimum: number, maximum: number): number {
+  return Math.min(maximum, Math.max(minimum, value));
+}
+
+function windowsArgs(args: Record<string, unknown>): Record<string, unknown> {
+  return {
+    scope: typeof args.scope === "string" && args.scope.trim() ? args.scope.trim() : "workspace",
+    tint: rgbTriple(args.tint, [165, 195, 220]),
+    transparency: clampNumber(finiteNumber(args.transparency, 0.22), 0, 0.9),
+    reflectance: clampNumber(finiteNumber(args.reflectance, 0.55), 0, 1),
+  };
+}
+
+function lightingArgs(args: Record<string, unknown>): Record<string, unknown> {
+  const requested = typeof args.preset === "string" ? args.preset.trim() : "";
+  const name = Object.prototype.hasOwnProperty.call(LIGHTING_PRESETS, requested)
+    ? requested
+    : "golden_hour";
+  return { name, preset: LIGHTING_PRESETS[name] };
+}
+
+function horizonArgs(args: Record<string, unknown>): Record<string, unknown> {
+  const remove = Array.isArray(args.remove)
+    ? args.remove.filter(
+        (value): value is string => typeof value === "string" && value.trim().length > 0,
+      )
+    : [];
+  const centerValue = Array.isArray(args.center) ? args.center : [];
+  const center: [number, number] = [
+    clampNumber(finiteNumber(centerValue[0], 0), -100000, 100000),
+    clampNumber(finiteNumber(centerValue[1], 0), -100000, 100000),
+  ];
+  return {
+    remove,
+    center,
+    hills: args.hills !== false,
+    style: args.style === "alpine" ? "alpine" : "rolling",
+  };
+}
+
+function roofArgs(args: Record<string, unknown>): Record<string, unknown> | null {
+  if (typeof args.model !== "string" || !args.model.trim()) return null;
+  const material =
+    typeof args.material === "string" && /^[A-Za-z]+$/.test(args.material.trim())
+      ? args.material.trim()
+      : "Slate";
+  return {
+    model: args.model.trim(),
+    mode: args.mode === "seat" ? "seat" : "add",
+    style: args.style === "hip" ? "hip" : "gable",
+    height: clampNumber(finiteNumber(args.height, 0), 0, 200),
+    material,
+    color: rgbTriple(args.color, [77, 84, 94]),
+    overhang: clampNumber(finiteNumber(args.overhang, 2), 0, 20),
+  };
+}
+
+/** Runs one of the general scene-fix scripts and formats the result like geometry QA. */
+async function runSceneTool(
+  args: Record<string, unknown>,
+  context: BloxMindToolContext,
+  options: BloxMindToolCallOptions | undefined,
+  template: string,
+  placeholder: string,
+  scriptArgs: Record<string, unknown>,
+): Promise<CallToolResult> {
+  const studio = await resolveStudio(args, context, options);
+  const datamodel = resolveDatamodel(args);
+  const script = template.replace(placeholder, luauValue(scriptArgs));
+  const result = await context.callTool(
+    "execute_luau",
+    { studio_id: studio, datamodel_type: datamodel, code: script },
+    options,
+  );
+  const error = mcpError(result);
+  if (error) return errorResult(error);
+  const data = mcpData(result);
+  if (typeof data === "string") return textResult(data);
+  const report = data && typeof data === "object" ? data : { result: data };
+  return textResult(
+    JSON.stringify({ studio_id: studio, datamodel_type: datamodel, ...report }, null, 2),
+  );
+}
+
 export const BLOXMIND_TOOLS: readonly Tool[] = [
   {
     name: "bloxmind_luau",
@@ -1589,6 +2158,147 @@ export const BLOXMIND_TOOLS: readonly Tool[] = [
           type: "string",
           enum: ["Edit", "Server", "Client"],
           description: 'Which data model to audit. Defaults to "Edit".',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "bloxmind_windows",
+    description:
+      "Retint every glass/window part under a scope so windows stop reading as black holes: matches Glass-material parts and parts named *window*/*glass*, skips fully transparent debug parts, and sets tint, transparency and reflectance in one pass. Use after importing buildings from any generator (Blender, kit, procedural) or when glazing looks flat black.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        scope: {
+          type: "string",
+          description: 'Dot path to retint under, such as "workspace" or "workspace.City". Defaults to workspace.',
+        },
+        tint: {
+          type: "array",
+          items: { type: "number" },
+          description: "Glass tint as [r, g, b] in 0-255. Defaults to pale sky blue [165, 195, 220].",
+        },
+        transparency: {
+          type: "number",
+          description: "Glass transparency 0-0.9 (default 0.22).",
+        },
+        reflectance: {
+          type: "number",
+          description: "Glass reflectance 0-1 (default 0.55); higher reflects the sky more.",
+        },
+        studio_id: { type: "string", description: "Target Studio. Omit when only one is open." },
+        datamodel_type: {
+          type: "string",
+          enum: ["Edit", "Server", "Client"],
+          description: 'Which data model to retint in. Defaults to "Edit".',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "bloxmind_lighting",
+    description:
+      "Apply a named lighting mood to any map (golden_hour, midday, dawn, overcast, dusk, night): sets ClockTime, brightness, ambient, fog and Atmosphere in one pass and reads the result back. Use to fix flat or wrong-mood lighting instead of hand-setting a dozen properties. golden_hour is the tested default.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        preset: {
+          type: "string",
+          enum: ["golden_hour", "midday", "dawn", "overcast", "dusk", "night"],
+          description: 'Lighting mood to apply. Defaults to "golden_hour".',
+        },
+        studio_id: { type: "string", description: "Target Studio. Omit when only one is open." },
+        datamodel_type: {
+          type: "string",
+          enum: ["Edit", "Server", "Client"],
+          description: 'Which data model to relight. Defaults to "Edit".',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "bloxmind_horizon",
+    description:
+      "Replace cardboard backdrop scenery with smooth distant hills: destroys only the explicit backdrop paths you list (scan the tree first for skyline/ridge/backdrop meshes), then builds deterministic rolling or alpine hill rings in Workspace.BloxMindHorizon around a centre point. Re-running replaces its own previous hills; it never touches scenery you did not list.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        remove: {
+          type: "array",
+          items: { type: "string" },
+          description: "Workspace dot paths of backdrop models/parts to destroy, e.g. [\"workspace.Horizon.D_RidgeNear\"]. Empty (default) removes nothing.",
+        },
+        center: {
+          type: "array",
+          items: { type: "number" },
+          description: "Hill-ring centre as [x, z] in studs. Defaults to [0, 0] (the usual map centre).",
+        },
+        hills: {
+          type: "boolean",
+          description: "Build the hill rings (default true). Set false to only remove listed backdrops.",
+        },
+        style: {
+          type: "string",
+          enum: ["rolling", "alpine"],
+          description: 'Hill silhouette: low rolling domes, or taller alpine peaks. Defaults to "rolling".',
+        },
+        studio_id: { type: "string", description: "Target Studio. Omit when only one is open." },
+        datamodel_type: {
+          type: "string",
+          enum: ["Edit", "Server", "Client"],
+          description: 'Which data model to rebuild the horizon in. Defaults to "Edit".',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "bloxmind_roof",
+    description:
+      "Add or repair roofs on any building model. mode=add builds a gable or hip wedge roof over the model's bounding box (ridge along the long axis, sits on the current top). mode=seat drops detached roof chunks that float above the parts they overlap back onto their support — the classic broken-export floating pyramid. The model is treated as axis-aligned; scope the call to one building.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        model: {
+          type: "string",
+          description:
+            'Dot path to the building model, such as "workspace.City.Landmarks.B_TownHall". Required.',
+        },
+        mode: {
+          type: "string",
+          enum: ["add", "seat"],
+          description: 'Defaults to "add". Use "seat" to drop floating roof chunks onto their support.',
+        },
+        style: {
+          type: "string",
+          enum: ["gable", "hip"],
+          description: 'Roof shape for mode=add. Defaults to "gable".',
+        },
+        height: {
+          type: "number",
+          description: "Roof height in studs (default 0 = auto, about a third of the shorter footprint side).",
+        },
+        material: {
+          type: "string",
+          description: 'Roblox material name for the roof, e.g. "Slate", "WoodPlanks", "Metal". Defaults to "Slate".',
+        },
+        color: {
+          type: "array",
+          items: { type: "number" },
+          description: "Roof colour as [r, g, b] in 0-255. Defaults to slate grey [77, 84, 94].",
+        },
+        overhang: {
+          type: "number",
+          description: "How far the eaves extend past the walls, in studs (default 2).",
+        },
+        studio_id: { type: "string", description: "Target Studio. Omit when only one is open." },
+        datamodel_type: {
+          type: "string",
+          enum: ["Edit", "Server", "Client"],
+          description: 'Which data model the building is in. Defaults to "Edit".',
         },
       },
       additionalProperties: false,
@@ -1702,6 +2412,35 @@ export async function callBloxMindTool(
       return textResult(
         JSON.stringify({ studio_id: studio, datamodel_type: datamodel, ...report }, null, 2),
       );
+    }
+    case "bloxmind_windows":
+      return runSceneTool(args, context, options, WINDOWS_FIX, "__BLOXMIND_WINDOWS_ARGS__", windowsArgs(args));
+    case "bloxmind_lighting":
+      return runSceneTool(
+        args,
+        context,
+        options,
+        LIGHTING_FIX,
+        "__BLOXMIND_LIGHTING_ARGS__",
+        lightingArgs(args),
+      );
+    case "bloxmind_horizon":
+      return runSceneTool(
+        args,
+        context,
+        options,
+        HORIZON_FIX,
+        "__BLOXMIND_HORIZON_ARGS__",
+        horizonArgs(args),
+      );
+    case "bloxmind_roof": {
+      const scriptArgs = roofArgs(args);
+      if (!scriptArgs) {
+        return errorResult(
+          'Pass model, the dot path to the building model, e.g. "workspace.City.Landmarks.B_TownHall".',
+        );
+      }
+      return runSceneTool(args, context, options, ROOF_FIX, "__BLOXMIND_ROOF_ARGS__", scriptArgs);
     }
     case "bloxmind_undo":
       return undoRedo(args, context, options, "undo");

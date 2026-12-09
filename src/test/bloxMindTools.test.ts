@@ -306,6 +306,138 @@ describe("bloxmind_geometry_qa", () => {
   });
 });
 
+describe("general scene-fix tools", () => {
+  it("bloxmind_windows embeds the day-glass defaults and returns the counts", async () => {
+    const callTool = vi.fn(async () => text({ matched: 418, updated: 418, skippedTransparent: 0 }));
+
+    const result = await callBloxMindTool(
+      "bloxmind_windows",
+      { scope: "workspace.City", studio_id: "s7" },
+      context(callTool),
+    );
+
+    expect(bodyOf(result)).toMatchObject({ matched: 418, updated: 418 });
+    const call = callTool.mock.calls[0] as unknown as [string, { code: string }];
+    expect(call[1].code).toContain('["scope"] = "workspace.City"');
+    expect(call[1].code).toContain('["tint"] = {165, 195, 220}');
+    expect(call[1].code).toContain('["transparency"] = 0.22');
+    expect(call[1].code).toContain('["reflectance"] = 0.55');
+  });
+
+  it("bloxmind_windows clamps a custom tint and transparency", async () => {
+    const callTool = vi.fn(async () => text({ matched: 3, updated: 3 }));
+
+    await callBloxMindTool(
+      "bloxmind_windows",
+      { tint: [300, -5, 128.6], transparency: 4, studio_id: "s7" },
+      context(callTool),
+    );
+
+    const call = callTool.mock.calls[0] as unknown as [string, { code: string }];
+    expect(call[1].code).toContain('["tint"] = {255, 0, 129}');
+    expect(call[1].code).toContain('["transparency"] = 0.9');
+  });
+
+  it("bloxmind_lighting embeds the golden_hour preset by default", async () => {
+    const callTool = vi.fn(async () =>
+      text({ preset: "golden_hour", readback: { clockTime: 17.4 } }),
+    );
+
+    const result = await callBloxMindTool(
+      "bloxmind_lighting",
+      { studio_id: "s7" },
+      context(callTool),
+    );
+
+    expect(bodyOf(result)).toMatchObject({ preset: "golden_hour" });
+    const call = callTool.mock.calls[0] as unknown as [string, { code: string }];
+    expect(call[1].code).toContain('["name"] = "golden_hour"');
+    expect(call[1].code).toContain('["clockTime"] = 17.4');
+    expect(call[1].code).toContain('["brightness"] = 2.6');
+    expect(call[1].code).toContain('["fogEnd"] = 1700');
+  });
+
+  it("bloxmind_lighting falls back to golden_hour for an unknown preset", async () => {
+    const callTool = vi.fn(async () => text({ preset: "golden_hour" }));
+
+    await callBloxMindTool(
+      "bloxmind_lighting",
+      { preset: "banana", studio_id: "s7" },
+      context(callTool),
+    );
+
+    const call = callTool.mock.calls[0] as unknown as [string, { code: string }];
+    expect(call[1].code).toContain('["name"] = "golden_hour"');
+  });
+
+  it("bloxmind_horizon embeds removals, centre and style", async () => {
+    const callTool = vi.fn(async () =>
+      text({ removed: ["Workspace.Horizon.D_RidgeNear"], hillsCreated: 24 }),
+    );
+
+    const result = await callBloxMindTool(
+      "bloxmind_horizon",
+      {
+        remove: ["workspace.Horizon.D_RidgeNear"],
+        center: [120, -40],
+        style: "alpine",
+        studio_id: "s7",
+      },
+      context(callTool),
+    );
+
+    expect(bodyOf(result)).toMatchObject({ hillsCreated: 24 });
+    const call = callTool.mock.calls[0] as unknown as [string, { code: string }];
+    expect(call[1].code).toContain('["remove"] = {"workspace.Horizon.D_RidgeNear"}');
+    expect(call[1].code).toContain('["center"] = {120, -40}');
+    expect(call[1].code).toContain('["style"] = "alpine"');
+    expect(call[1].code).toContain('["hills"] = true');
+  });
+
+  it("bloxmind_roof embeds add-mode defaults and the building path", async () => {
+    const callTool = vi.fn(async () =>
+      text({ mode: "add", style: "gable", created: ["BloxMindRoofSouth"] }),
+    );
+
+    const result = await callBloxMindTool(
+      "bloxmind_roof",
+      { model: "workspace.City.B_TownHall", studio_id: "s7" },
+      context(callTool),
+    );
+
+    expect(bodyOf(result)).toMatchObject({ mode: "add", style: "gable" });
+    const call = callTool.mock.calls[0] as unknown as [string, { code: string }];
+    expect(call[1].code).toContain('["model"] = "workspace.City.B_TownHall"');
+    expect(call[1].code).toContain('["mode"] = "add"');
+    expect(call[1].code).toContain('["style"] = "gable"');
+    expect(call[1].code).toContain('["material"] = "Slate"');
+    expect(call[1].code).toContain('["color"] = {77, 84, 94}');
+    // Cleanup of previously-created wedges must match the full 12-char prefix,
+    // or re-running roof=add stacks duplicates instead of replacing them.
+    expect(call[1].code).toContain('string.sub(child.Name, 1, 12) == "BloxMindRoof"');
+  });
+
+  it("bloxmind_roof seat mode and missing-model error", async () => {
+    const callTool = vi.fn(async () =>
+      text({ mode: "seat", seated: ["COPPER dropped 2.34"], count: 1 }),
+    );
+
+    const seated = await callBloxMindTool(
+      "bloxmind_roof",
+      { model: "workspace.B_ClockTower", mode: "seat", studio_id: "s7" },
+      context(callTool),
+    );
+    expect(bodyOf(seated)).toMatchObject({ mode: "seat", count: 1 });
+    const call = callTool.mock.calls[0] as unknown as [string, { code: string }];
+    expect(call[1].code).toContain('["mode"] = "seat"');
+
+    const missing = await callBloxMindTool("bloxmind_roof", { studio_id: "s7" }, context(callTool));
+    expect(missing?.isError).toBe(true);
+    expect(textOf(missing)).toContain("Pass model");
+    expect(callTool).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("bloxmind_tools", () => {
   it("returns compact signatures for every connected tool", async () => {
     const tools: Tool[] = [
