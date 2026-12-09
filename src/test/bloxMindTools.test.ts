@@ -438,6 +438,228 @@ describe("general scene-fix tools", () => {
   });
 });
 
+describe("bloxmind_doctor", () => {
+  function doctorUpstream(
+    options: { executeError?: string; kernelBlocked?: boolean; studioId?: string } = {},
+  ) {
+    let probePresent = false;
+    let markerSet = false;
+    const callTool = vi.fn(async (name: string, args: Record<string, unknown>) => {
+      if (name === "list_roblox_studios") {
+        return text({
+          studios: [
+            { id: options.studioId ?? "doc-studio", placeId: 42, name: "Game (placeId: 42)" },
+          ],
+        });
+      }
+      const code = String(args.code ?? "");
+      if (code.includes('["scope"] = "ServerStorage.BloxMindTools"')) {
+        return options.executeError
+          ? error(options.executeError)
+          : text({ part_count: 1, overlaps: { count: 0 } });
+      }
+      if (isKernelStatus(code)) {
+        return options.kernelBlocked
+          ? error("The current thread cannot require 'ModuleScript' (capability LoadUnownedAsset)")
+          : text("ready");
+      }
+      if (code.includes("BloxMindDoctorRequireProbe")) {
+        return options.executeError
+          ? error(options.executeError)
+          : text(
+              [
+                "game=true",
+                "workspace=true",
+                "loadstring=function",
+                "setfenv=function",
+                "recordingInProgress=false",
+                "canUndo=true",
+                "requireModuleScript=42",
+                "lightingRead=17.4",
+                "lightingWrite=ok",
+              ].join("\n"),
+            );
+      }
+      if (code.includes("BloxMindKernelVersion")) {
+        return options.executeError ? error(options.executeError) : text("3");
+      }
+      if (code.trim() === "return 1 + 1") {
+        return options.executeError ? error(options.executeError) : text("2");
+      }
+      if (code.includes("loaded.run")) {
+        if (code.includes("__bloxmindDoctorMarker = 12345")) {
+          markerSet = true;
+          return text({
+            ok: true,
+            calls: 1,
+            logs: [],
+            result: ["DataModel", "Workspace", "function", "userdata", "userdata"],
+            changed: false,
+            fingerprint: "F0",
+            fingerprint_before: "F0",
+          });
+        }
+        if (code.includes("return __bloxmindDoctorMarker")) {
+          return text({
+            ok: true,
+            calls: 2,
+            logs: [],
+            result: markerSet ? 12345 : null,
+            changed: false,
+            fingerprint: "F0",
+            fingerprint_before: "F0",
+          });
+        }
+        if (code.includes("BloxMindDoctorProbePart")) {
+          if (code.includes("Instance.new")) {
+            probePresent = true;
+            return text({
+              ok: true,
+              calls: 3,
+              logs: [],
+              result: "created",
+              changed: true,
+              fingerprint: "F1",
+              fingerprint_before: "F0",
+            });
+          }
+          if (code.includes("Destroy")) {
+            probePresent = false;
+            return text({
+              ok: true,
+              calls: 4,
+              logs: [],
+              result: "cleaned",
+              changed: true,
+              fingerprint: "F0",
+              fingerprint_before: "F1",
+            });
+          }
+          return text({
+            ok: true,
+            calls: 5,
+            logs: [],
+            result: probePresent,
+            changed: false,
+            fingerprint: probePresent ? "F1" : "F0",
+            fingerprint_before: probePresent ? "F1" : "F0",
+          });
+        }
+        if (code.includes("return nil")) {
+          return text({
+            ok: true,
+            calls: 6,
+            logs: [],
+            result: null,
+            changed: false,
+            fingerprint: probePresent ? "F1" : "F0",
+            fingerprint_before: "F1",
+          });
+        }
+        return text({
+          ok: true,
+          calls: 7,
+          logs: [],
+          result: null,
+          changed: false,
+          fingerprint: "F0",
+          fingerprint_before: "F0",
+        });
+      }
+      if (code.includes("history:Undo()")) {
+        probePresent = false;
+        return text({ ok: true, undone: 1 });
+      }
+      if (code.includes("history:Redo()")) {
+        return text({ ok: false, error: "Nothing to redo.", canRedo: false });
+      }
+      return text("direct");
+    });
+    return { callTool, probePresent: () => probePresent };
+  }
+
+  const doctorTools = [
+    "execute_luau",
+    "list_roblox_studios",
+    "search_game_tree",
+    "save_place",
+    "multi_edit",
+    "wait_job_finished",
+  ].map((name) => ({ name, description: "", inputSchema: { type: "object" as const } })) as Tool[];
+
+  const checkByName = (body: Record<string, unknown>, name: string) =>
+    (body.checks as Array<Record<string, unknown>>).find((check) => check.name === name);
+
+  it("reports all-green on a healthy Studio, including the undo/redo round-trip", async () => {
+    const upstream = doctorUpstream({ studioId: "doc-healthy" });
+
+    const result = await callBloxMindTool(
+      "bloxmind_doctor",
+      { studio_id: "doc-healthy" },
+      context(upstream.callTool, doctorTools),
+    );
+
+    const body = bodyOf(result);
+    expect(body.ok).toBe(true);
+    expect(body.summary).toContain("0 failed");
+    expect(checkByName(body, "undo_redo_roundtrip")).toMatchObject({ status: "pass" });
+    expect(checkByName(body, "kernel_persistence")).toMatchObject({ status: "pass" });
+    expect(checkByName(body, "geometry_qa")).toMatchObject({ status: "pass" });
+    // Round-trip is net-neutral: the probe part was destroyed again.
+    expect(upstream.probePresent()).toBe(false);
+  });
+
+  it("diagnoses the wedged-recording failure with a recovery hint", async () => {
+    const upstream = doctorUpstream({
+      executeError: "No recording in progress.",
+      studioId: "doc-wedged",
+    });
+
+    const result = await callBloxMindTool(
+      "bloxmind_doctor",
+      { studio_id: "doc-wedged" },
+      context(upstream.callTool, doctorTools),
+    );
+
+    const body = bodyOf(result);
+    expect(body.ok).toBe(false);
+    const execute = checkByName(body, "execute_luau");
+    expect(execute).toMatchObject({ status: "fail" });
+    expect(String(execute?.hint)).toContain("restart Studio");
+    expect(checkByName(body, "undo_redo_roundtrip")).toMatchObject({ status: "skip" });
+  });
+
+  it("flags a stateless kernel when require is blocked", async () => {
+    const upstream = doctorUpstream({ kernelBlocked: true, studioId: "doc-blocked" });
+
+    const result = await callBloxMindTool(
+      "bloxmind_doctor",
+      { studio_id: "doc-blocked" },
+      context(upstream.callTool, doctorTools),
+    );
+
+    const body = bodyOf(result);
+    expect(body.ok).toBe(false);
+    expect(checkByName(body, "kernel_env")).toMatchObject({ status: "fail" });
+    expect(checkByName(body, "undo_redo_roundtrip")).toMatchObject({ status: "skip" });
+  });
+
+  it("skips the round-trip when roundtrip=false", async () => {
+    const upstream = doctorUpstream({ studioId: "doc-readonly" });
+
+    const result = await callBloxMindTool(
+      "bloxmind_doctor",
+      { studio_id: "doc-readonly", roundtrip: false },
+      context(upstream.callTool, doctorTools),
+    );
+
+    const body = bodyOf(result);
+    expect(body.ok).toBe(true);
+    expect(checkByName(body, "undo_redo_roundtrip")).toMatchObject({ status: "skip" });
+    expect(upstream.probePresent()).toBe(false);
+  });
+});
+
 describe("bloxmind_tools", () => {
   it("returns compact signatures for every connected tool", async () => {
     const tools: Tool[] = [

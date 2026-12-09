@@ -2076,6 +2076,379 @@ async function runSceneTool(
   );
 }
 
+interface DoctorCheck {
+  name: string;
+  status: "pass" | "warn" | "fail" | "skip";
+  detail: string;
+  hint?: string;
+}
+
+/**
+ * Health-probes the whole Studio path in one call: connection, plain execute_luau
+ * (including the wedged-recording failure mode), capabilities the kernel needs,
+ * kernel env + persistence, geometry QA, an undo/redo round-trip, and the upstream
+ * tool catalog. Every probe is isolated: one failure is reported, never thrown.
+ */
+async function doctor(
+  args: Record<string, unknown>,
+  context: BloxMindToolContext,
+  options: BloxMindToolCallOptions | undefined,
+): Promise<CallToolResult> {
+  const checks: DoctorCheck[] = [];
+  const add = (name: string, status: DoctorCheck["status"], detail: string, hint?: string) => {
+    checks.push({ name, status, detail, ...(hint ? { hint } : {}) });
+  };
+  const truncate = (value: string, length = 180) =>
+    value.length > length ? `${value.slice(0, length - 1)}…` : value;
+
+  let studioDetail: Record<string, unknown> = {};
+  let studio = "";
+  let datamodel: "Edit" | "Server" | "Client" = "Edit";
+  try {
+    datamodel = resolveDatamodel(args);
+    studio = await resolveStudio(args, context, options);
+  } catch (cause) {
+    add("studio", "fail", cause instanceof Error ? cause.message : String(cause), "Open the place in Roblox Studio, then retry.");
+    return textResult(JSON.stringify({ ok: false, checks }, null, 2));
+  }
+
+  try {
+    const listed = await context.callTool("list_roblox_studios", {}, options);
+    const data = mcpData(listed);
+    const rows =
+      data && typeof data === "object" && Array.isArray((data as { studios?: unknown }).studios)
+        ? ((data as { studios: Record<string, unknown>[] }).studios)
+        : [];
+    const match = rows.find(
+      (row) => String(row.id ?? row.studio_id ?? row.studioId ?? "") === studio,
+    );
+    studioDetail = match
+      ? {
+          id: studio,
+          name: match.name ?? match.place_name ?? match.placeName ?? null,
+          placeId: match.placeId ?? null,
+          mode: match.mode ?? null,
+        }
+      : { id: studio };
+    add("studio", "pass", `${rows.length} Studio(s) connected; targeting ${studio}`);
+  } catch (cause) {
+    add("studio", "warn", `list_roblox_studios failed: ${truncate(cause instanceof Error ? cause.message : String(cause))}`);
+    studioDetail = { id: studio };
+  }
+
+  const plainExecute = (code: string) =>
+    context.callTool(
+      "execute_luau",
+      { studio_id: studio, datamodel_type: datamodel, code },
+      options,
+    );
+
+  let executeHealthy = false;
+  try {
+    const probe = await plainExecute("return 1 + 1");
+    const probeError = mcpError(probe);
+    if (probeError) throw new Error(probeError);
+    executeHealthy = true;
+    add("execute_luau", "pass", `plain execute returned ${JSON.stringify(mcpData(probe))}`);
+  } catch (cause) {
+    const message = cause instanceof Error ? cause.message : String(cause);
+    const wedged = /recording/i.test(message);
+    add(
+      "execute_luau",
+      "fail",
+      truncate(message),
+      wedged
+        ? "Studio's MCP plugin recording state is wedged: save the place, then restart Studio (it restores the open place automatically). Snippet code may still run, but every call reports an error until then."
+        : "Check that Studio is in Edit mode and the MCP bridge is connected.",
+    );
+  }
+
+  const caps = new Map<string, string>();
+  if (executeHealthy) {
+    try {
+      const probe = await plainExecute(`
+local lines = {}
+local function add(key, value) lines[#lines + 1] = key .. "=" .. tostring(value) end
+add("game", game ~= nil)
+add("workspace", workspace ~= nil)
+add("loadstring", type(loadstring))
+add("setfenv", type(setfenv))
+local history = game:GetService("ChangeHistoryService")
+local okRecording, recording = pcall(function() return history:IsRecordingInProgress() end)
+add("recordingInProgress", okRecording and recording or ("err:" .. tostring(recording)))
+local okUndo, canUndo = pcall(function() return history:GetCanUndo() end)
+add("canUndo", okUndo and canUndo or ("err:" .. tostring(canUndo)))
+local serverStorage = game:GetService("ServerStorage")
+local testModule = Instance.new("ModuleScript")
+testModule.Name = "BloxMindDoctorRequireProbe"
+testModule.Source = "return 42"
+testModule.Parent = serverStorage
+local okRequire, requireResult = pcall(function() return require(testModule) end)
+testModule:Destroy()
+add("requireModuleScript", okRequire and requireResult or ("err:" .. tostring(requireResult)))
+local lighting = game:GetService("Lighting")
+local okClock, clockTime = pcall(function() return lighting.ClockTime end)
+add("lightingRead", okClock and clockTime or ("err:" .. tostring(clockTime)))
+local okWrite, writeError = pcall(function() lighting.Brightness = lighting.Brightness end)
+add("lightingWrite", okWrite and "ok" or ("err:" .. tostring(writeError)))
+return table.concat(lines, "\\n")
+`);
+      const probeError = mcpError(probe);
+      if (probeError) throw new Error(probeError);
+      const textData = mcpData(probe);
+      if (typeof textData === "string") {
+        for (const line of textData.split("\n")) {
+          const separator = line.indexOf("=");
+          if (separator > 0) caps.set(line.slice(0, separator), line.slice(separator + 1));
+        }
+      }
+    } catch (cause) {
+      add("capabilities", "fail", truncate(cause instanceof Error ? cause.message : String(cause)));
+    }
+  }
+
+  if (caps.size > 0) {
+    if (caps.get("game") === "true" && caps.get("workspace") === "true") {
+      add("host_globals", "pass", "game and workspace are present in execute_luau");
+    } else {
+      add("host_globals", "fail", `game=${caps.get("game") ?? "?"}, workspace=${caps.get("workspace") ?? "?"}`);
+    }
+    if (caps.get("loadstring") === "function" && caps.get("setfenv") === "function") {
+      add("kernel_runtime", "pass", "loadstring/setfenv available");
+    } else {
+      add("kernel_runtime", "warn", `loadstring=${caps.get("loadstring") ?? "?"}, setfenv=${caps.get("setfenv") ?? "?"}; persistent kernel will fall back to stateless runs`);
+    }
+    if (caps.get("requireModuleScript") === "42") {
+      add("require_module", "pass", "require(ModuleScript in ServerStorage) works");
+    } else {
+      add("require_module", "fail", `require probe: ${caps.get("requireModuleScript") ?? "?"}`, "The persistent kernel cannot load its module in this Studio build/session; bloxmind_luau will run stateless.");
+    }
+    const recording = caps.get("recordingInProgress") ?? "?";
+    if (recording === "true" || recording === "false") {
+      add("change_history", "pass", `recordingInProgress=${recording}, canUndo=${caps.get("canUndo") ?? "?"}`);
+    } else {
+      add("change_history", "warn", `ChangeHistoryService probe: ${recording}`);
+    }
+    if (caps.get("lightingWrite") === "ok") {
+      add("lighting", "pass", `ClockTime read ok (${caps.get("lightingRead") ?? "?"}), writes allowed`);
+    } else {
+      add("lighting", "warn", `lightingRead=${caps.get("lightingRead") ?? "?"}, lightingWrite=${caps.get("lightingWrite") ?? "?"}; bloxmind_lighting may be blocked`);
+    }
+  } else if (executeHealthy) {
+    add("capabilities", "fail", "capability probe returned no parseable results");
+  } else {
+    add("capabilities", "skip", "skipped because execute_luau is unhealthy");
+  }
+
+  if (executeHealthy) {
+    try {
+      const probe = await plainExecute(`
+local ss = game:GetService("ServerStorage")
+local folder = ss:FindFirstChild("BloxMindTools")
+local kernel = folder and folder:FindFirstChild("LuauKernel")
+if not kernel then return "absent" end
+if not kernel:IsA("ModuleScript") then return "conflict" end
+return tostring(kernel:GetAttribute("BloxMindKernelVersion"))
+`);
+      const probeError = mcpError(probe);
+      if (probeError) throw new Error(probeError);
+      const version = String(mcpData(probe) ?? "unknown");
+      if (version === KERNEL_VERSION) {
+        add("kernel_version", "pass", `kernel module v${KERNEL_VERSION} installed`);
+      } else if (version === "absent") {
+        add("kernel_version", "warn", "no kernel module yet; it is created on the first bloxmind_luau call");
+      } else if (version === "conflict") {
+        add("kernel_version", "fail", "ServerStorage.BloxMindTools.LuauKernel is not a ModuleScript", "Rename or delete that instance so the kernel can install.");
+      } else {
+        add("kernel_version", "warn", `kernel module v${version} installed, v${KERNEL_VERSION} expected; it auto-recreates on the next bloxmind_luau call`);
+      }
+    } catch (cause) {
+      add("kernel_version", "warn", truncate(cause instanceof Error ? cause.message : String(cause)));
+    }
+  }
+
+  let kernelHealthy = false;
+  const parseKernelResult = (result: CallToolResult): Record<string, unknown> | null => {
+    try {
+      const parsed = JSON.parse(textOf(result)) as unknown;
+      return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : null;
+    } catch {
+      return null;
+    }
+  };
+  if (executeHealthy) {
+    try {
+      const envResult = await executeWithKernel(
+        context,
+        studio,
+        datamodel,
+        '__bloxmindDoctorMarker = 12345\nreturn { game and game.ClassName or "nil", workspace and workspace.Name or "nil", type(pcall), type(Instance), type(Vector3) }',
+        false,
+        options,
+        false,
+      );
+      const env = parseKernelResult(envResult);
+      const values = Array.isArray(env?.result) ? (env.result as unknown[]) : [];
+      const envOk = env?.ok === true && env?.mode === "persistent";
+      if (envOk && values[0] === "DataModel" && values[1] === "Workspace" && values[2] === "function") {
+        kernelHealthy = true;
+        add("kernel_env", "pass", `game/workspace/pcall/Instance/Vector3 resolve (${values.map(String).join(", ")})`);
+      } else {
+        add(
+          "kernel_env",
+          "fail",
+          truncate(
+            typeof env?.error === "string"
+              ? env.error
+              : `mode=${String(env?.mode ?? "?")}, result=${JSON.stringify(env?.result ?? null)}`,
+          ),
+          typeof env?.note === "string" ? env.note : undefined,
+        );
+      }
+
+      if (kernelHealthy) {
+        const readResult = await executeWithKernel(
+          context,
+          studio,
+          datamodel,
+          "return __bloxmindDoctorMarker",
+          false,
+          options,
+          false,
+        );
+        const readBack = parseKernelResult(readResult);
+        if (readBack?.result === 12345) {
+          add("kernel_persistence", "pass", "variable set in one call read back in the next");
+        } else {
+          kernelHealthy = false;
+          add("kernel_persistence", "fail", `marker read back as ${JSON.stringify(readBack?.result ?? null)} instead of 12345`);
+        }
+      }
+    } catch (cause) {
+      add("kernel_env", "fail", truncate(cause instanceof Error ? cause.message : String(cause)));
+    }
+  }
+
+  try {
+    const qaArgs = geometryArgs({ scope: "ServerStorage.BloxMindTools", checks: ["overlaps"], max_pairs: 1 });
+    const qaScript = GEOMETRY_AUDIT.replace("__BLOXMIND_GEOMETRY_ARGS__", luauValue(qaArgs));
+    const qaResult = await plainExecute(qaScript);
+    const qaError = mcpError(qaResult);
+    if (qaError) throw new Error(qaError);
+    const qaData = mcpData(qaResult);
+    const partCount =
+      qaData && typeof qaData === "object" ? (qaData as { part_count?: unknown }).part_count : undefined;
+    add("geometry_qa", "pass", `audit ran (probe scope part_count=${JSON.stringify(partCount ?? "?")})`);
+  } catch (cause) {
+    add("geometry_qa", "fail", truncate(cause instanceof Error ? cause.message : String(cause)));
+  }
+
+  const wantRoundtrip = args.roundtrip !== false;
+  if (!wantRoundtrip) {
+    add("undo_redo_roundtrip", "skip", "roundtrip:false passed");
+  } else if (!kernelHealthy) {
+    add("undo_redo_roundtrip", "skip", "skipped until the kernel is healthy");
+  } else {
+    const probeCalls = async (code: string) =>
+      parseKernelResult(
+        await executeWithKernel(context, studio, datamodel, code, false, options, false),
+      );
+    try {
+      const existing = await probeCalls(
+        'local p = game:GetService("ServerStorage"):FindFirstChild("BloxMindDoctorProbePart")\nif p then p:Destroy() end\nreturn "pre-cleaned"',
+      );
+      void existing;
+      const created = await executeWithKernel(
+        context,
+        studio,
+        datamodel,
+        'local probe = Instance.new("Part")\nprobe.Name = "BloxMindDoctorProbePart"\nprobe.Anchored = true\nprobe.Parent = game:GetService("ServerStorage")\nreturn "created"',
+        false,
+        options,
+        true,
+      );
+      const createdBody = parseKernelResult(created);
+      if (createdBody?.ok !== true) throw new Error(`probe creation failed: ${String(createdBody?.error ?? "unknown")}`);
+
+      const undoResult = await undoRedo({ ...args, steps: 1 }, context, options, "undo");
+      const undoBody = (() => {
+        try {
+          return JSON.parse(textOf(undoResult)) as Record<string, unknown>;
+        } catch {
+          return null;
+        }
+      })();
+      const afterUndo = await probeCalls(
+        'return game:GetService("ServerStorage"):FindFirstChild("BloxMindDoctorProbePart") ~= nil',
+      );
+      if (undoBody?.ok !== true || afterUndo?.result !== false) {
+        throw new Error(
+          `after undo: undone=${JSON.stringify(undoBody?.undone ?? null)}, probePresent=${JSON.stringify(afterUndo?.result ?? null)}`,
+        );
+      }
+      if (undoBody?.redo_available !== 1) {
+        throw new Error(`undo did not queue a replayable redo (redo_available=${JSON.stringify(undoBody?.redo_available ?? null)})`);
+      }
+
+      const redoResult = await undoRedo({ ...args, steps: 1 }, context, options, "redo");
+      const redoBody = (() => {
+        try {
+          return JSON.parse(textOf(redoResult)) as Record<string, unknown>;
+        } catch {
+          return null;
+        }
+      })();
+      const afterRedo = await probeCalls(
+        'return game:GetService("ServerStorage"):FindFirstChild("BloxMindDoctorProbePart") ~= nil',
+      );
+      if (redoBody?.ok !== true || afterRedo?.result !== true) {
+        throw new Error(
+          `after redo: ok=${JSON.stringify(redoBody?.ok ?? null)}, probePresent=${JSON.stringify(afterRedo?.result ?? null)}`,
+        );
+      }
+      add("undo_redo_roundtrip", "pass", "created a probe part, undid it, replayed it with redo, verified both states");
+    } catch (cause) {
+      add("undo_redo_roundtrip", "fail", truncate(cause instanceof Error ? cause.message : String(cause)));
+    } finally {
+      await probeCalls(
+        'local p = game:GetService("ServerStorage"):FindFirstChild("BloxMindDoctorProbePart")\nif p then p:Destroy() end\nreturn "cleaned"',
+      ).catch(() => null);
+    }
+  }
+
+  try {
+    const tools = await context.listTools();
+    const names = new Set(tools.map((tool) => tool.name));
+    const expected = ["execute_luau", "list_roblox_studios", "search_game_tree", "save_place", "multi_edit", "wait_job_finished"];
+    const missing = expected.filter((name) => !names.has(name));
+    if (missing.length === 0) {
+      add("upstream_tools", "pass", `${tools.length} tools connected, core set present`);
+    } else {
+      add("upstream_tools", "warn", `${tools.length} tools connected; missing core tools: ${missing.join(", ")}`);
+    }
+  } catch (cause) {
+    add("upstream_tools", "warn", truncate(cause instanceof Error ? cause.message : String(cause)));
+  }
+
+  const passed = checks.filter((check) => check.status === "pass").length;
+  const warnings = checks.filter((check) => check.status === "warn").length;
+  const failed = checks.filter((check) => check.status === "fail").length;
+  const skipped = checks.filter((check) => check.status === "skip").length;
+  return textResult(
+    JSON.stringify(
+      {
+        ok: failed === 0,
+        studio: studioDetail,
+        datamodel_type: datamodel,
+        summary: `${passed} passed, ${warnings} warnings, ${failed} failed, ${skipped} skipped`,
+        checks,
+      },
+      null,
+      2,
+    ),
+  );
+}
+
 export const BLOXMIND_TOOLS: readonly Tool[] = [
   {
     name: "bloxmind_luau",
@@ -2305,6 +2678,27 @@ export const BLOXMIND_TOOLS: readonly Tool[] = [
     },
   },
   {
+    name: "bloxmind_doctor",
+    description:
+      "Health-probe the whole Studio path in one call: connection, plain execute_luau (including the wedged-recording failure), the capabilities the kernel needs (require, loadstring/setfenv, Lighting writes), kernel env and persistence, geometry QA, an undo/redo round-trip on a temporary probe part, and the upstream tool catalog. Run it when Studio calls fail mysteriously or a build stage misbehaves — it names the broken layer and the recovery instead of making you guess. The round-trip probe is net-neutral (create, undo, redo, verify, destroy); pass roundtrip=false for a read-only check.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        roundtrip: {
+          type: "boolean",
+          description: "Run the undo/redo round-trip probe (default true). Set false for a read-only check.",
+        },
+        studio_id: { type: "string", description: "Target Studio. Omit when only one is open." },
+        datamodel_type: {
+          type: "string",
+          enum: ["Edit", "Server", "Client"],
+          description: 'Which data model to probe. Defaults to "Edit".',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: "bloxmind_undo",
     description:
       "Undo the last Studio change (or several), using Studio's own undo history. After a destructive stage fails halfway, undo it before fixing the cause and retrying. The snippets BloxMind ran are kept so bloxmind_redo can replay them, because Studio's own redo stack does not survive the next tool call. This can also undo the user's last manual edit, so use it only when a build stage failed.",
@@ -2442,6 +2836,8 @@ export async function callBloxMindTool(
       }
       return runSceneTool(args, context, options, ROOF_FIX, "__BLOXMIND_ROOF_ARGS__", scriptArgs);
     }
+    case "bloxmind_doctor":
+      return doctor(args, context, options);
     case "bloxmind_undo":
       return undoRedo(args, context, options, "undo");
     case "bloxmind_redo":
