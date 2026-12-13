@@ -90,6 +90,7 @@ import { syncExplorerTree } from "./explorerTree";
 import { channels } from "./channels";
 import { createSystemNotifier, notificationSettingsUrl } from "./systemNotifications";
 import { makeOpenCodeLayer, OpenCode } from "./services/OpenCode";
+import { clearEngineDiscovery, writeEngineDiscovery } from "./engineDiscovery";
 import { type EngineRuntime, OpenCodeSupervisor } from "./services/openCodeSupervisor";
 import {
   GeneratedProgramRuntime,
@@ -669,11 +670,15 @@ const registerIpcHandlers = Effect.sync(() => {
       ),
     ),
   );
-  safeIpcHandle(channels.getOpenCodeInfo, () =>
-    currentRuntime().run(
+  safeIpcHandle(channels.getOpenCodeInfo, async () => {
+    const info = await currentRuntime().run(
       OpenCode.pipe(Effect.flatMap((service) => service.info)),
-    ),
-  );
+    );
+    // Mirror the endpoint into the workspace so a browser tab on the dev server
+    // can connect too. Best effort: the app window uses the return value.
+    void writeEngineDiscovery(app.getPath("home"), info, process.pid).catch(() => {});
+    return info;
+  });
   safeIpcHandle(channels.getOpenCodeInstallFolder, () => openCodeBinaryDirectory);
   safeIpcHandle(channels.getStudioMcpStatus, () =>
     currentRuntime().run(StudioMcpBroker.pipe(Effect.flatMap((broker) => broker.status))),
@@ -1270,6 +1275,8 @@ const registerAppLifecycle = Effect.sync(() => {
       disposeOpenCodeRuntimeBounded.pipe(Effect.catchAll(Effect.logError)),
     ).then(() => {
       quitting = true;
+      // A browser tab must stop finding this engine as soon as the app is gone.
+      void clearEngineDiscovery(app.getPath("home")).catch(() => {});
       app.quit();
     });
   });

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 describe("browser desktop fallback", () => {
   beforeEach(() => {
@@ -7,11 +7,41 @@ describe("browser desktop fallback", () => {
     delete window.BloxMind;
   });
 
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("connects through the dev server when a browser tab has no desktop bridge", async () => {
+    const info = {
+      authorization: "Basic abc",
+      port: 43_210,
+      workspace: "C:\\Users\\example\\BloxMind",
+    };
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(JSON.stringify(info), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const { desktop } = await import("@/lib/desktop");
+
+    await expect(desktop.getOpenCodeInfo()).resolves.toEqual(info);
+    expect(fetchMock).toHaveBeenCalledWith("/__bloxmind/engine", {
+      headers: { accept: "application/json" },
+    });
+  });
+
   it("surfaces a useful error instead of waiting forever", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify({ error: "not running" }), { status: 503 })),
+    );
     const { desktop } = await import("@/lib/desktop");
 
     await expect(desktop.getOpenCodeInfo()).rejects.toThrow(
-      "The desktop service is unavailable. Start BloxMind with pnpm dev.",
+      "BloxMind isn't running in this browser tab.",
     );
   });
 

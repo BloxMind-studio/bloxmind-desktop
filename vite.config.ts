@@ -1,10 +1,51 @@
 import { fileURLToPath, URL } from "node:url";
-import { defineConfig } from "vite";
+import { homedir } from "node:os";
+import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import electron from "vite-plugin-electron/simple";
+import { readEngineDiscovery } from "./electron/engineDiscovery";
 
 const host = process.env.VITE_DEV_HOST;
+
+/**
+ * Serves the running engine's connection details to the dev server, so the app
+ * is usable when its URL is opened in a plain browser (no Electron preload).
+ * Dev only: the file is written by the main process and checked for liveness.
+ */
+function engineDiscoveryPlugin(): Plugin {
+  return {
+    name: "bloxmind-engine-discovery",
+    apply: "serve",
+    configureServer(server) {
+      server.middlewares.use("/__bloxmind/engine", (request, response) => {
+        void (async () => {
+          const requestHost = String(request.headers.host ?? "");
+          // Loopback only, and only through the dev server's own origin.
+          if (
+            request.method !== "GET" ||
+            (requestHost !== "localhost:1420" &&
+              requestHost !== "127.0.0.1:1420" &&
+              requestHost !== "[::1]:1420")
+          ) {
+            response.statusCode = 403;
+            response.end();
+            return;
+          }
+          const info = await readEngineDiscovery(homedir());
+          response.setHeader("content-type", "application/json");
+          response.setHeader("cache-control", "no-store");
+          if (!info) {
+            response.statusCode = 503;
+            response.end(JSON.stringify({ error: "The BloxMind engine is not running." }));
+            return;
+          }
+          response.end(JSON.stringify(info));
+        })();
+      });
+    },
+  };
+}
 
 /**
  * Vendor packages that stay byte-identical across app releases, split into
@@ -45,6 +86,7 @@ export default defineConfig({
   plugins: [
     react(),
     tailwindcss(),
+    engineDiscoveryPlugin(),
     electron({
       main: {
         entry: "electron/main.ts",

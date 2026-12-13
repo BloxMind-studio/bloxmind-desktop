@@ -160,6 +160,19 @@ export function getStartupErrorPresentation(
   const normalized = technicalDetail.toLowerCase();
   const reason = getInstallFailureReason(technicalDetail);
 
+  if (
+    normalized.includes("browser tab") ||
+    normalized.includes("couldn't reach its engine") ||
+    normalized.includes("the desktop service is unavailable")
+  ) {
+    return {
+      message: "Open the BloxMind app window",
+      detail:
+        "This page is BloxMind's own interface, but it is open in a browser without the app behind it. Switch to the BloxMind window, then reload this page. If the app isn't running, start it with pnpm dev.",
+      technicalDetail,
+    };
+  }
+
   if (reason === "blocked_by_security") {
     return {
       message: "Setup couldn't finish",
@@ -687,6 +700,7 @@ export function OpenCodeClientProvider({
   if (!ready) {
     const startup = getStartupPresentation(startupPhase, engineProgress);
     const startupError = initError ? getStartupErrorPresentation(initError, installFolder) : null;
+    const browserTab = startupError?.message === "Open the BloxMind app window";
     return (
       <OpenCodeClientContext.Provider value={value}>
         <LoadingScreen
@@ -696,6 +710,7 @@ export function OpenCodeClientProvider({
           technicalDetail={startupError?.technicalDetail}
           startup={startupError ? undefined : startup.startup}
           error={!!startupError}
+          retryLabel={browserTab ? "Reload page" : undefined}
           onRetry={startupError ? () => desktop.relaunch() : undefined}
         />
       </OpenCodeClientContext.Provider>

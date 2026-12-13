@@ -51,6 +51,27 @@ describe("startup progress", () => {
     expect(screen.getByText("25% · 2.0 MB/s")).toBeVisible();
   });
 
+  it("explains a browser tab that has no desktop app behind it", () => {
+    const presentation = getStartupErrorPresentation(
+      "DesktopError: BloxMind isn't running in this browser tab. Open the BloxMind app window to use it, or start the app with pnpm dev and reload.",
+    );
+
+    render(
+      <LoadingScreen
+        message={presentation.message}
+        detail={presentation.detail}
+        technicalDetail={presentation.technicalDetail}
+        error
+        onRetry={() => {}}
+        retryLabel="Reload page"
+      />,
+    );
+
+    expect(screen.getByRole("heading", { name: "Open the BloxMind app window" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Reload page" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Restart setup" })).not.toBeInTheDocument();
+  });
+
   it("turns a verbose download failure into calm, actionable copy", () => {
     const technicalDetail =
       "Unable to download a verified OpenCode 1.x.x release and no cached copy is available: GitHub release lookup failed with HTTP 403 at file:///C:/Users/example/main.js";

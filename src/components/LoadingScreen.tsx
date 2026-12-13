@@ -16,6 +16,8 @@ interface LoadingScreenProps {
   error?: boolean;
   /** Called when the user clicks "Try Again". */
   onRetry?: () => void;
+  /** Label for the retry button; defaults to "Restart setup". */
+  retryLabel?: string;
   /** When true, shows a spinner on the retry button. */
   retrying?: boolean;
 }
@@ -47,6 +49,7 @@ function LoadingScreen({
   startup,
   error,
   onRetry,
+  retryLabel = "Restart setup",
   retrying,
 }: LoadingScreenProps) {
   const [updateStatus, setUpdateStatus] = useState<UpdateCheckStatus>("idle");
@@ -219,7 +222,7 @@ function LoadingScreen({
                       <path d="M3 22v-6h6" />
                       <path d="M21 12a9 9 0 0 1-15 6.7L3 16" />
                     </svg>
-                    Restart setup
+                    {retryLabel}
                   </>
                 )}
               </button>

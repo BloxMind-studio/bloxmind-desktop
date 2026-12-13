@@ -204,11 +204,31 @@ const browserEffects: DesktopEffects = {
     ),
   compileProjectIndexProgram: () =>
     Effect.fail(new DesktopError({ message: "Project index requires the desktop app." })),
-  getOpenCodeInfo: Effect.fail(
-    new DesktopError({
-      message: "The desktop service is unavailable. Start BloxMind with pnpm dev.",
-    }),
-  ),
+  getOpenCodeInfo: Effect.tryPromise({
+    try: async () => {
+      // No preload bridge (URL opened in a browser): the dev server mirrors the
+      // running engine's details. Anything else is a genuinely broken setup.
+      const response = await fetch("/__bloxmind/engine", {
+        headers: { accept: "application/json" },
+      });
+      if (!response.ok) {
+        throw new DesktopError({
+          message:
+            "BloxMind isn't running in this browser tab. Open the BloxMind app window to use it, or start the app with pnpm dev and reload.",
+        });
+      }
+      const payload = (await response.json()) as unknown;
+      return Schema.decodeUnknownSync(OpenCodeInfoSchema)(payload);
+    },
+    catch: (cause) =>
+      cause instanceof DesktopError
+        ? cause
+        : new DesktopError({
+            message:
+              "BloxMind couldn't reach its engine. Make sure the BloxMind app window is open, then reload this page.",
+            cause,
+          }),
+  }),
   getOpenCodeInstallFolder: Effect.succeed(null),
   getStudioMcpStatus: Effect.succeed({ state: "starting" }),
   getVersion: Effect.succeed("0.5.2"),
