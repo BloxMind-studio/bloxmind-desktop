@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -90,6 +90,9 @@ describe("luau kernel source", () => {
     expect(LUAU_KERNEL_SOURCE).toContain("local after = Kernel.fingerprint()");
     expect(LUAU_KERNEL_SOURCE).toContain("fingerprint_before = before");
     expect(LUAU_KERNEL_SOURCE).not.toContain("Kernel.lastFingerprint");
+    // GetComponents returns 12 values; assigning them to one local yields a number,
+    // and indexing that crashed every kernel run with "attempt to index number".
+    expect(LUAU_KERNEL_SOURCE).toContain("local components = { instance.CFrame:GetComponents() }");
   });
 });
 
@@ -435,6 +438,177 @@ describe("general scene-fix tools", () => {
     expect(missing?.isError).toBe(true);
     expect(textOf(missing)).toContain("Pass model");
     expect(callTool).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("bloxmind_polish, materials and checkpoint", () => {
+  it("bloxmind_polish embeds the cozy_village bundle (golden lighting + postfx)", async () => {
+    const callTool = vi.fn(async () =>
+      text({ preset: "cozy_village", readback: { clockTime: 17.4, bloomIntensity: 0.35 } }),
+    );
+
+    const result = await callBloxMindTool(
+      "bloxmind_polish",
+      { studio_id: "s7" },
+      context(callTool),
+    );
+
+    expect(bodyOf(result)).toMatchObject({ preset: "cozy_village" });
+    const call = callTool.mock.calls[0] as unknown as [string, { code: string }];
+    expect(call[1].code).toContain('["name"] = "cozy_village"');
+    expect(call[1].code).toContain('["clockTime"] = 17.4');
+    expect(call[1].code).toContain('["intensity"] = 0.35');
+    expect(call[1].code).toContain('["tint"] = {255, 242, 220}');
+    // Preset keys are lower-case, so the Luau side maps them to real property names.
+    expect(call[1].code).toContain('intensity = "Intensity"');
+    expect(call[1].code).toContain('nearIntensity = "NearIntensity"');
+  });
+
+  it("bloxmind_polish falls back to cozy_village for an unknown preset", async () => {
+    const callTool = vi.fn(async () => text({ preset: "cozy_village" }));
+
+    await callBloxMindTool(
+      "bloxmind_polish",
+      { preset: "banana", studio_id: "s7" },
+      context(callTool),
+    );
+
+    const call = callTool.mock.calls[0] as unknown as [string, { code: string }];
+    expect(call[1].code).toContain('["name"] = "cozy_village"');
+  });
+
+  it("bloxmind_materials embeds only sanitised palette entries", async () => {
+    const callTool = vi.fn(async () => text({ matched: 418, counts: { GLASS: 418 } }));
+
+    const result = await callBloxMindTool(
+      "bloxmind_materials",
+      {
+        scope: "workspace.City",
+        palette: {
+          GLASS: { color: [165, 195, 220], material: "Glass" },
+          BAD: { color: "nope", material: "Not A Material!" },
+        },
+        studio_id: "s7",
+      },
+      context(callTool),
+    );
+
+    expect(bodyOf(result)).toMatchObject({ matched: 418 });
+    const call = callTool.mock.calls[0] as unknown as [string, { code: string }];
+    expect(call[1].code).toContain(
+      '["GLASS"] = {["color"] = {165, 195, 220}, ["material"] = "Glass"}',
+    );
+    expect(call[1].code).not.toContain('["BAD"]');
+    expect(call[1].code).toContain('["match"] = "suffix"');
+  });
+
+  it("bloxmind_checkpoint saves with a sanitised label note", async () => {
+    const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
+    const callTool = vi.fn(async (name: string, args: Record<string, unknown>) => {
+      calls.push({ name, args });
+      return text("Saved: Saved to Roblox.");
+    });
+
+    const result = await callBloxMindTool(
+      "bloxmind_checkpoint",
+      { label: "before <rebuild>!! town-hall", studio_id: "s7" },
+      context(callTool),
+    );
+
+    expect(bodyOf(result)).toMatchObject({
+      saved: true,
+      notes: "BloxMind checkpoint: before rebuild town-hall",
+    });
+    expect(calls).toEqual([
+      {
+        name: "save_place",
+        args: { studio_id: "s7", notes: "BloxMind checkpoint: before rebuild town-hall" },
+      },
+    ]);
+  });
+
+  it("snippet history persists to the workspace and reloads after a restart", async () => {
+    const workspace = await mkdtemp(join(tmpdir(), "bloxmind-history-"));
+    cleanups.push(() => rm(workspace, { recursive: true, force: true }));
+
+    let probePresent = false;
+    let makeProbeRuns = 0;
+    const callTool = vi.fn(async (name: string, args: Record<string, unknown>) => {
+      if (name === "list_roblox_studios") return STUDIOS;
+      const code = String(args.code ?? "");
+      if (isKernelStatus(code)) return text("ready");
+      if (code.includes("loaded.run")) {
+        if (code.includes("makeProbe()")) {
+          probePresent = true;
+          makeProbeRuns += 1;
+          return text({
+            ok: true,
+            calls: 1,
+            logs: [],
+            result: "created",
+            changed: true,
+            fingerprint: "F1",
+            fingerprint_before: "F0",
+          });
+        }
+        if (code.includes("return nil")) {
+          return text({
+            ok: true,
+            calls: 2,
+            logs: [],
+            result: null,
+            changed: false,
+            fingerprint: probePresent ? "F1" : "F0",
+            fingerprint_before: "F1",
+          });
+        }
+        return text({
+          ok: true,
+          calls: 3,
+          logs: [],
+          result: null,
+          changed: false,
+          fingerprint: "F0",
+          fingerprint_before: "F0",
+        });
+      }
+      if (code.includes("history:Undo()")) {
+        probePresent = false;
+        return text({ ok: true, undone: 1 });
+      }
+      return text("direct");
+    });
+    const ctx = { ...context(callTool), workspace };
+
+    const created = await callBloxMindTool(
+      "bloxmind_luau",
+      { code: "makeProbe()", studio_id: "persist-studio" },
+      ctx,
+    );
+    expect(bodyOf(created).ok).toBe(true);
+
+    const file = join(workspace, ".bloxmind", "snippet-history.json");
+    const saved = JSON.parse(await readFile(file, "utf8")) as Record<string, { undo: unknown[] }>;
+    expect(saved["persist-studio|Edit"]?.undo).toHaveLength(1);
+
+    // Simulate an app restart: a fresh module instance with empty memory.
+    vi.resetModules();
+    const fresh = await import("@bloxmind/studio-bridge");
+    const undone = await fresh.callBloxMindTool(
+      "bloxmind_undo",
+      { steps: 1, studio_id: "persist-studio" },
+      ctx,
+    );
+    expect(bodyOf(undone)).toMatchObject({ ok: true, undone: 1, redo_available: 1 });
+
+    const redone = await fresh.callBloxMindTool(
+      "bloxmind_redo",
+      { steps: 1, studio_id: "persist-studio" },
+      ctx,
+    );
+    expect(bodyOf(redone)).toMatchObject({ ok: true, redone: 1, mode: "replay" });
+    expect(makeProbeRuns).toBe(2);
+    expect(probePresent).toBe(true);
   });
 });
 

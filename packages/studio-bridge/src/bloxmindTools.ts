@@ -1,3 +1,4 @@
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,7 +19,7 @@ import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
 
 const KERNEL_FOLDER = "BloxMindTools";
 const KERNEL_NAME = "LuauKernel";
-const KERNEL_VERSION = "3";
+const KERNEL_VERSION = "5";
 
 /**
  * Globals the kernel environment must expose to snippets. The same list is used
@@ -398,36 +399,68 @@ ${LUAU_JSON_ENCODER}
 
 -- Cheap DataModel fingerprint so the wrapper can tell whether a snippet changed
 -- anything. Redo replays the last changed snippet because Studio's own redo stack
--- is cleared by the MCP transport between calls.
-local function hashText(hash, text)
-  for index = 1, #text do
-    hash = (hash * 31 + string.byte(text, index)) % 4294967296
-  end
-  return hash
-end
-
+-- is cleared by the MCP transport between calls. Numeric hashing (no per-instance
+-- string building) keeps this fast on multi-thousand-instance places; sub-micro
+-- changes (under ~0.001 stud / 0.01 transparency) are deliberately invisible.
 function Kernel.fingerprint()
   local gameRef = kernelLookup(nil, "game")
   if gameRef == nil then return "unavailable" end
   local ok, descendants = pcall(function() return gameRef:GetDescendants() end)
   if not ok or type(descendants) ~= "table" then return "unavailable" end
   local hash = 5381
+  local function mixNumber(value)
+    hash = (hash * 31 + math.floor(value)) % 4294967296
+  end
+  local nameHashes = {}
+  local function mixName(text)
+    local cached = nameHashes[text]
+    if cached == nil then
+      cached = 5381
+      for index = 1, #text do
+        cached = (cached * 31 + string.byte(text, index)) % 4294967296
+      end
+      nameHashes[text] = cached
+    end
+    hash = (hash * 31 + cached) % 4294967296
+  end
+  local function mixText(text)
+    for index = 1, #text do
+      hash = (hash * 31 + string.byte(text, index)) % 4294967296
+    end
+    hash = (hash * 31 + 124) % 4294967296
+  end
   for _, instance in ipairs(descendants) do
-    local parts = { instance.ClassName or "?", instance.Name or "?" }
+    mixName(instance.ClassName or "?")
+    mixName(instance.Name or "?")
+    local parent = instance.Parent
+    if parent then
+      mixName(parent.Name or "?")
+    else
+      mixNumber(0)
+    end
     if instance:IsA("BasePart") then
-      parts[#parts + 1] = tostring(instance.CFrame)
-      parts[#parts + 1] = tostring(instance.Size)
-      parts[#parts + 1] = tostring(instance.Color)
-      parts[#parts + 1] = tostring(instance.Material)
-      parts[#parts + 1] = tostring(instance.Transparency)
-      parts[#parts + 1] = tostring(instance.Anchored)
-      parts[#parts + 1] = tostring(instance.CanCollide)
+      -- GetComponents returns 12 values, so wrap them in a table.
+      local components = { instance.CFrame:GetComponents() }
+      for index = 1, 12 do
+        mixNumber(components[index] * 1000)
+      end
+      local size = instance.Size
+      mixNumber(size.X * 100)
+      mixNumber(size.Y * 100)
+      mixNumber(size.Z * 100)
+      local color = instance.Color
+      mixNumber(color.R * 255)
+      mixNumber(color.G * 255)
+      mixNumber(color.B * 255)
+      mixNumber(instance.Material.Value)
+      mixNumber(instance.Transparency * 100)
+      mixNumber(instance.Reflectance * 100)
+      if instance.Anchored then mixNumber(1) end
+      if instance.CanCollide then mixNumber(2) end
     elseif instance:IsA("LuaSourceContainer") then
       local sourceOk, source = pcall(function() return instance.Source end)
-      parts[#parts + 1] = sourceOk and tostring(source) or "?"
+      mixText(sourceOk and tostring(source) or "?")
     end
-    parts[#parts + 1] = instance.Parent and instance.Parent.Name or "nil"
-    hash = hashText(hash, table.concat(parts, "|"))
   end
   return tostring(hash) .. ":" .. tostring(#descendants)
 end
@@ -697,23 +730,114 @@ interface SnippetHistory {
 }
 
 const SNIPPET_HISTORY_LIMIT = 50;
+const SNIPPET_HISTORY_BYTE_CAP = 1_000_000;
 const snippetHistories = new Map<string, SnippetHistory>();
 
-function snippetHistory(key: string): SnippetHistory {
+/**
+ * The in-memory stacks die with the app, which used to lose pending redos on every
+ * restart. When the broker has a workspace, mirror the stacks to
+ * .bloxmind/snippet-history.json (atomically via tmp+rename) and reload them on
+ * first use per key. Persistence is best-effort: any IO failure just disables it.
+ */
+let persistedWorkspace: string | null = null;
+let persistedHistories: Record<string, SnippetHistory> | null = null;
+
+function sanitizeSnippetEntries(value: unknown): SnippetEntry[] {
+  if (!Array.isArray(value)) return [];
+  const entries: SnippetEntry[] = [];
+  for (const entry of value) {
+    if (!entry || typeof entry !== "object") continue;
+    const record = entry as { code?: unknown; before?: unknown };
+    if (typeof record.code !== "string") continue;
+    entries.push({
+      code: record.code,
+      before: typeof record.before === "string" ? record.before : null,
+    });
+  }
+  return entries.slice(-SNIPPET_HISTORY_LIMIT);
+}
+
+function loadPersistedHistories(workspace: string): Record<string, SnippetHistory> {
+  if (persistedHistories && persistedWorkspace === workspace) return persistedHistories;
+  const parsed: Record<string, SnippetHistory> = {};
+  try {
+    const file = join(workspace, ".bloxmind", "snippet-history.json");
+    if (existsSync(file)) {
+      const data = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+      for (const [key, value] of Object.entries(data)) {
+        const record = (value ?? {}) as { undo?: unknown; redo?: unknown };
+        parsed[key] = {
+          undo: sanitizeSnippetEntries(record.undo),
+          redo: sanitizeSnippetEntries(record.redo),
+        };
+      }
+    }
+  } catch {
+    // Corrupt or unreadable file: start empty rather than failing tool calls.
+  }
+  persistedWorkspace = workspace;
+  persistedHistories = parsed;
+  return parsed;
+}
+
+function persistSnippetHistory(key: string, workspace: string | undefined): void {
+  if (!workspace) return;
+  try {
+    const all = loadPersistedHistories(workspace);
+    const current = snippetHistories.get(key);
+    if (!current) {
+      delete all[key];
+    } else {
+      const entry: SnippetHistory = {
+        undo: current.undo.slice(-SNIPPET_HISTORY_LIMIT),
+        redo: current.redo.slice(-SNIPPET_HISTORY_LIMIT),
+      };
+      while (
+        Buffer.byteLength(JSON.stringify(entry), "utf8") > SNIPPET_HISTORY_BYTE_CAP &&
+        (entry.undo.length > 0 || entry.redo.length > 0)
+      ) {
+        if (entry.undo.length > 0) entry.undo.shift();
+        else entry.redo.shift();
+      }
+      all[key] = entry;
+    }
+    const dir = join(workspace, ".bloxmind");
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, "snippet-history.json");
+    const tempFile = `${file}.tmp`;
+    writeFileSync(tempFile, JSON.stringify(all));
+    renameSync(tempFile, file);
+  } catch {
+    // Best-effort only; in-memory history keeps working.
+  }
+}
+
+function snippetHistory(key: string, workspace?: string): SnippetHistory {
   let history = snippetHistories.get(key);
   if (!history) {
-    history = { undo: [], redo: [] };
+    let initial: SnippetHistory = { undo: [], redo: [] };
+    if (workspace) {
+      const persisted = loadPersistedHistories(workspace)[key];
+      if (persisted) initial = persisted;
+    }
+    history = initial;
     snippetHistories.set(key, history);
   }
   return history;
 }
 
-function rememberSnippet(key: string, code: string, before: string | null): void {
+function rememberSnippet(
+  key: string,
+  code: string,
+  before: string | null,
+  workspace?: string,
+): void {
   if (!code.trim()) return;
-  const history = snippetHistory(key);
+  const history = snippetHistory(key, workspace);
   history.undo.push({ code, before });
   if (history.undo.length > SNIPPET_HISTORY_LIMIT) history.undo.shift();
   history.redo.length = 0;
+  persistSnippetHistory(key, workspace);
 }
 
 /**
@@ -722,12 +846,18 @@ function rememberSnippet(key: string, code: string, before: string | null): void
  * A fingerprint that matches nothing means a foreign edit was undone, so the
  * snippet stacks stay untouched and redo falls back to Studio's own history.
  */
-function markUndoneSnippets(key: string, current: string | null, steps: number): SnippetEntry[] {
-  const history = snippetHistory(key);
+function markUndoneSnippets(
+  key: string,
+  current: string | null,
+  steps: number,
+  workspace?: string,
+): SnippetEntry[] {
+  const history = snippetHistory(key, workspace);
   if (history.undo.length === 0) return [];
   if (current === null) {
     const moved = history.undo.splice(Math.max(0, history.undo.length - steps), steps);
     history.redo.push(...moved);
+    persistSnippetHistory(key, workspace);
     return moved;
   }
   let match = -1;
@@ -742,16 +872,22 @@ function markUndoneSnippets(key: string, current: string | null, steps: number):
   // entry after it.
   const moved = history.undo.splice(match);
   history.redo.push(...moved);
+  persistSnippetHistory(key, workspace);
   return moved;
 }
 
 /** Puts replayed snippets back on the undo stack without truncating pending redo. */
-function restoreSnippets(key: string, entries: readonly SnippetEntry[]): void {
-  const history = snippetHistory(key);
+function restoreSnippets(
+  key: string,
+  entries: readonly SnippetEntry[],
+  workspace?: string,
+): void {
+  const history = snippetHistory(key, workspace);
   history.undo.push(...entries);
   if (history.undo.length > SNIPPET_HISTORY_LIMIT) {
     history.undo.splice(0, history.undo.length - SNIPPET_HISTORY_LIMIT);
   }
+  persistSnippetHistory(key, workspace);
 }
 
 async function executeWithKernel(
@@ -827,6 +963,7 @@ async function executeWithKernel(
                 typeof envelope.fingerprint_before === "string"
                   ? envelope.fingerprint_before
                   : null,
+                context.workspace,
               );
             }
             return textResult(
@@ -957,7 +1094,7 @@ async function undoRedo(
   const steps = Number.isInteger(rawSteps) ? Math.min(Math.max(rawSteps, 1), 20) : 1;
 
   if (direction === "redo") {
-    const history = snippetHistory(key);
+    const history = snippetHistory(key, context.workspace);
     if (history.redo.length > 0) {
       // Studio's redo stack does not survive the MCP transport, so replay the snippet.
       const batch = history.redo.slice(0, steps);
@@ -974,7 +1111,8 @@ async function undoRedo(
         break;
       }
       history.redo.splice(0, replayed.length + (failure ? 1 : 0));
-      restoreSnippets(key, replayed);
+      restoreSnippets(key, replayed, context.workspace);
+      persistSnippetHistory(key, context.workspace);
       const base = { studio_id: studio, datamodel_type: datamodel, mode: "replay" as const };
       if (!failure) {
         return textResult(JSON.stringify({ ...base, ok: true, redone: replayed.length }, null, 2));
@@ -1030,7 +1168,7 @@ return __bmJson({ ok = true, ${field} = done })
     // replayed as if BloxMind had made it.
     const quiet = await kernelRunQuietly(context, studio, datamodel, "return nil", options);
     const fingerprint = typeof quiet?.fingerprint === "string" ? quiet.fingerprint : null;
-    const moved = markUndoneSnippets(key, fingerprint, Number(response.undone));
+    const moved = markUndoneSnippets(key, fingerprint, Number(response.undone), context.workspace);
     if (moved.length > 0) response.redo_available = moved.length;
   }
   return textResult(JSON.stringify(response, null, 2));
@@ -2076,6 +2214,349 @@ async function runSceneTool(
   );
 }
 
+interface PolishEffects {
+  bloom?: { intensity: number; size: number; threshold: number };
+  colorCorrection?: {
+    saturation: number;
+    contrast: number;
+    brightness: number;
+    tint: [number, number, number];
+  };
+  depthOfField?: {
+    enabled: boolean;
+    focusDistance: number;
+    inFocusRadius: number;
+    nearIntensity: number;
+    farIntensity: number;
+  };
+  sunRays?: { intensity: number; spread: number };
+}
+
+/** Genre looks bundling a lighting preset with post-effects. */
+const POLISH_PRESETS: Record<string, { lighting: string; effects: PolishEffects }> = {
+  cozy_village: {
+    lighting: "golden_hour",
+    effects: {
+      bloom: { intensity: 0.35, size: 24, threshold: 0.85 },
+      colorCorrection: { saturation: 1.08, contrast: 1.05, brightness: 0.02, tint: [255, 242, 220] },
+      sunRays: { intensity: 0.08, spread: 0.6 },
+    },
+  },
+  horror: {
+    lighting: "night",
+    effects: {
+      bloom: { intensity: 0.15, size: 24, threshold: 0.9 },
+      colorCorrection: { saturation: 0.55, contrast: 1.18, brightness: -0.04, tint: [200, 214, 255] },
+      depthOfField: {
+        enabled: true,
+        focusDistance: 30,
+        inFocusRadius: 18,
+        nearIntensity: 0.35,
+        farIntensity: 0.35,
+      },
+      sunRays: { intensity: 0.02, spread: 0.4 },
+    },
+  },
+  scifi_neon: {
+    lighting: "dusk",
+    effects: {
+      bloom: { intensity: 0.9, size: 32, threshold: 0.6 },
+      colorCorrection: { saturation: 1.25, contrast: 1.12, brightness: 0, tint: [235, 250, 255] },
+      sunRays: { intensity: 0.05, spread: 0.5 },
+    },
+  },
+  racing_noon: {
+    lighting: "midday",
+    effects: {
+      bloom: { intensity: 0.25, size: 24, threshold: 1 },
+      colorCorrection: { saturation: 1.12, contrast: 1.08, brightness: 0.01, tint: [255, 255, 250] },
+      sunRays: { intensity: 0.12, spread: 0.7 },
+    },
+  },
+  fantasy_epic: {
+    lighting: "dawn",
+    effects: {
+      bloom: { intensity: 0.5, size: 28, threshold: 0.8 },
+      colorCorrection: { saturation: 1.15, contrast: 1.06, brightness: 0.01, tint: [255, 240, 214] },
+      depthOfField: {
+        enabled: true,
+        focusDistance: 40,
+        inFocusRadius: 24,
+        nearIntensity: 0.15,
+        farIntensity: 0.2,
+      },
+      sunRays: { intensity: 0.15, spread: 0.8 },
+    },
+  },
+  minimal_day: {
+    lighting: "midday",
+    effects: {
+      bloom: { intensity: 0.15, size: 24, threshold: 1 },
+      colorCorrection: { saturation: 0.96, contrast: 1, brightness: 0, tint: [255, 255, 255] },
+    },
+  },
+};
+
+const POLISH_FIX = `
+local args = __BLOXMIND_POLISH_ARGS__
+${LUAU_JSON_ENCODER}
+local lighting = game:GetService("Lighting")
+local atmosphere = lighting:FindFirstChildOfClass("Atmosphere")
+if not atmosphere then
+  atmosphere = Instance.new("Atmosphere")
+  atmosphere.Parent = lighting
+end
+local applied = {}
+local errors = {}
+local function set(label, fn)
+  local ok, err = pcall(fn)
+  if ok then
+    applied[label] = true
+  else
+    errors[label] = tostring(err)
+  end
+end
+local function rgb(values)
+  return Color3.fromRGB(values[1], values[2], values[3])
+end
+local preset = args.lighting
+set("ClockTime", function() lighting.ClockTime = preset.clockTime end)
+set("Brightness", function() lighting.Brightness = preset.brightness end)
+set("Ambient", function() lighting.Ambient = rgb(preset.ambient) end)
+set("OutdoorAmbient", function() lighting.OutdoorAmbient = rgb(preset.outdoorAmbient) end)
+set("EnvironmentDiffuseScale", function() lighting.EnvironmentDiffuseScale = preset.environmentDiffuseScale end)
+set("ExposureCompensation", function() lighting.ExposureCompensation = preset.exposureCompensation end)
+set("FogColor", function() lighting.FogColor = rgb(preset.fogColor) end)
+set("FogStart", function() lighting.FogStart = preset.fogStart end)
+set("FogEnd", function() lighting.FogEnd = preset.fogEnd end)
+local atmo = preset.atmosphere
+set("Atmosphere.Density", function() atmosphere.Density = atmo.density end)
+set("Atmosphere.Haze", function() atmosphere.Haze = atmo.haze end)
+set("Atmosphere.Glare", function() atmosphere.Glare = atmo.glare end)
+set("Atmosphere.Offset", function() atmosphere.Offset = atmo.offset end)
+set("Atmosphere.Color", function() atmosphere.Color = rgb(atmo.color) end)
+set("Atmosphere.Decay", function() atmosphere.Decay = rgb(atmo.decay) end)
+
+local function ensure(className)
+  local existing = lighting:FindFirstChildOfClass(className)
+  if existing then return existing end
+  local created = Instance.new(className)
+  created.Parent = lighting
+  return created
+end
+-- Explicit property names: Roblox member lookup is case sensitive, and preset keys
+-- are lower-case for readability.
+local PROPERTY = {
+  bloom = { intensity = "Intensity", size = "Size", threshold = "Threshold" },
+  colorCorrection = {
+    saturation = "Saturation",
+    contrast = "Contrast",
+    brightness = "Brightness",
+    tint = "TintColor",
+  },
+  depthOfField = {
+    enabled = "Enabled",
+    focusDistance = "FocusDistance",
+    inFocusRadius = "InFocusRadius",
+    nearIntensity = "NearIntensity",
+    farIntensity = "FarIntensity",
+  },
+  sunRays = { intensity = "Intensity", spread = "Spread" },
+}
+local function applyProps(label, instance, props, names)
+  for key, value in pairs(props) do
+    local name = names[key] or key
+    set(label .. "." .. name, function()
+      if type(value) == "table" then
+        instance[name] = Color3.fromRGB(value[1], value[2], value[3])
+      else
+        instance[name] = value
+      end
+    end)
+  end
+end
+
+local effects = args.effects
+local bloom = lighting:FindFirstChildOfClass("BloomEffect")
+if effects.bloom then
+  bloom = bloom or ensure("BloomEffect")
+  applyProps("Bloom", bloom, effects.bloom, PROPERTY.bloom)
+elseif bloom then
+  set("Bloom.Intensity", function() bloom.Intensity = 0 end)
+end
+
+local correction = lighting:FindFirstChildOfClass("ColorCorrectionEffect")
+if effects.colorCorrection then
+  correction = correction or ensure("ColorCorrectionEffect")
+  applyProps("ColorCorrection", correction, effects.colorCorrection, PROPERTY.colorCorrection)
+elseif correction then
+  set("ColorCorrection.Reset", function()
+    correction.Saturation = 1
+    correction.Contrast = 0
+    correction.Brightness = 0
+    correction.TintColor = Color3.fromRGB(255, 255, 255)
+  end)
+end
+
+local dof = lighting:FindFirstChildOfClass("DepthOfFieldEffect")
+if effects.depthOfField then
+  dof = dof or ensure("DepthOfFieldEffect")
+  applyProps("DepthOfField", dof, effects.depthOfField, PROPERTY.depthOfField)
+elseif dof then
+  set("DepthOfField.Enabled", function() dof.Enabled = false end)
+end
+
+local sunRays = lighting:FindFirstChildOfClass("SunRaysEffect")
+if effects.sunRays then
+  sunRays = sunRays or ensure("SunRaysEffect")
+  applyProps("SunRays", sunRays, effects.sunRays, PROPERTY.sunRays)
+elseif sunRays then
+  set("SunRays.Intensity", function() sunRays.Intensity = 0 end)
+end
+
+local function readNumber(getter)
+  local ok, value = pcall(getter)
+  return ok and value or nil
+end
+return __bmJson({
+  preset = args.name,
+  applied = applied,
+  errors = errors,
+  readback = {
+    clockTime = readNumber(function() return lighting.ClockTime end),
+    bloomIntensity = bloom and readNumber(function() return bloom.Intensity end) or nil,
+    saturation = correction and readNumber(function() return correction.Saturation end) or nil,
+    depthOfFieldEnabled = dof and readNumber(function() return dof.Enabled end) or nil,
+  },
+})
+`;
+
+/** Applies a material-name palette to imported MeshParts (glTF drops PBR colours). */
+const MATERIALS_FIX = `
+local args = __BLOXMIND_MATERIALS_ARGS__
+${LUAU_JSON_ENCODER}
+${SCENE_RESOLVE_PATH}
+local scope = resolvePath(args.scope)
+local counts = {}
+for key in pairs(args.palette) do counts[key] = 0 end
+local matched = 0
+local unmatchedMeshParts = 0
+local samples = {}
+for _, instance in ipairs(scope:GetDescendants()) do
+  if instance:IsA("MeshPart") then
+    local key = nil
+    if args.match == "name" and args.palette[instance.Name] then
+      key = instance.Name
+    end
+    if not key then
+      local suffix = string.match(instance.Name, "([^_]+)$")
+      if suffix and args.palette[suffix] then key = suffix end
+    end
+    if not key then
+      local materialName = string.gsub(tostring(instance.Material), "Enum%.Material%.", "")
+      if args.palette[materialName] then key = materialName end
+    end
+    if key then
+      local entry = args.palette[key]
+      matched += 1
+      counts[key] += 1
+      if entry.color then
+        instance.Color = Color3.fromRGB(entry.color[1], entry.color[2], entry.color[3])
+      end
+      if entry.material then
+        local okMaterial, parsed = pcall(function() return Enum.Material[entry.material] end)
+        if okMaterial and parsed then instance.Material = parsed end
+      end
+      if args.clearTextures then
+        pcall(function() instance.TextureID = "" end)
+      end
+      if #samples < 5 then samples[#samples + 1] = instance:GetFullName() end
+    else
+      unmatchedMeshParts += 1
+    end
+  end
+end
+return __bmJson({
+  matched = matched,
+  unmatchedMeshParts = unmatchedMeshParts,
+  counts = counts,
+  clearTextures = args.clearTextures,
+  samples = samples,
+})
+`;
+
+function polishArgs(args: Record<string, unknown>): Record<string, unknown> {
+  const requested = typeof args.preset === "string" ? args.preset.trim() : "";
+  const name = Object.prototype.hasOwnProperty.call(POLISH_PRESETS, requested)
+    ? requested
+    : "cozy_village";
+  const preset = POLISH_PRESETS[name];
+  return { name, lighting: LIGHTING_PRESETS[preset.lighting], effects: preset.effects };
+}
+
+function materialsArgs(args: Record<string, unknown>): Record<string, unknown> {
+  const raw =
+    args.palette && typeof args.palette === "object" && !Array.isArray(args.palette)
+      ? (args.palette as Record<string, unknown>)
+      : {};
+  const palette: Record<string, { color?: [number, number, number]; material?: string }> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    const cleanKey = key.trim();
+    if (!cleanKey || cleanKey.length > 64) continue;
+    const entry =
+      value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+    const colorRaw = entry.color;
+    const color =
+      Array.isArray(colorRaw) &&
+      colorRaw.length === 3 &&
+      colorRaw.every((channel) => Number.isFinite(Number(channel)))
+        ? rgbTriple(colorRaw, [255, 255, 255])
+        : undefined;
+    const material =
+      typeof entry.material === "string" && /^[A-Za-z]+$/.test(entry.material.trim())
+        ? entry.material.trim()
+        : undefined;
+    if (color || material) {
+      palette[cleanKey] = {
+        ...(color ? { color } : {}),
+        ...(material ? { material } : {}),
+      };
+    }
+  }
+  return {
+    scope: typeof args.scope === "string" && args.scope.trim() ? args.scope.trim() : "workspace",
+    palette,
+    match: args.match === "name" ? "name" : "suffix",
+    clearTextures: args.clear_textures === true,
+  };
+}
+
+/** Cloud-save checkpoint via Studio's save_place, with a sanitised stage label. */
+async function checkpoint(
+  args: Record<string, unknown>,
+  context: BloxMindToolContext,
+  options: BloxMindToolCallOptions | undefined,
+): Promise<CallToolResult> {
+  const studio = await resolveStudio(args, context, options);
+  const rawLabel = typeof args.label === "string" ? args.label : "";
+  const label = rawLabel
+    .replace(/[^A-Za-z0-9 _-]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 60);
+  const notes = label ? `BloxMind checkpoint: ${label}` : "BloxMind checkpoint";
+  const result = await context.callTool("save_place", { studio_id: studio, notes }, options);
+  const error = mcpError(result);
+  if (error) return errorResult(error);
+  return textResult(
+    JSON.stringify(
+      { saved: true, notes, studio_id: studio, upstream: mcpData(result) ?? null },
+      null,
+      2,
+    ),
+  );
+}
+
 interface DoctorCheck {
   name: string;
   status: "pass" | "warn" | "fail" | "skip";
@@ -2678,6 +3159,80 @@ export const BLOXMIND_TOOLS: readonly Tool[] = [
     },
   },
   {
+    name: "bloxmind_polish",
+    description:
+      "Apply a genre polish bundle to any map: a lighting mood plus post-effects (Bloom, ColorCorrection, DepthOfField, SunRays) in one pass — cozy_village, horror, scifi_neon, racing_noon, fantasy_epic, minimal_day. Effects from a previous polish that the new preset does not use are neutralised, and the applied values are read back. Use to finish a scene's look instead of hand-tuning Lighting children.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        preset: {
+          type: "string",
+          enum: ["cozy_village", "horror", "scifi_neon", "racing_noon", "fantasy_epic", "minimal_day"],
+          description: 'Genre look to apply. Defaults to "cozy_village".',
+        },
+        studio_id: { type: "string", description: "Target Studio. Omit when only one is open." },
+        datamodel_type: {
+          type: "string",
+          enum: ["Edit", "Server", "Client"],
+          description: 'Which data model to polish. Defaults to "Edit".',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "bloxmind_materials",
+    description:
+      "Apply a material palette to imported MeshParts whose colours the glTF importer dropped. Each MeshPart is matched by full name, by the suffix after its last underscore (kit convention: B_House_GLASS, B_House_CREAM), or by its current material name; matching parts get the palette colour and/or Roblox material. Use after any Blender/fbx/glTF import to restore intended colours per category without hand-written token maps.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        scope: {
+          type: "string",
+          description: 'Dot path to work under, such as "workspace" or "workspace.City". Defaults to workspace.',
+        },
+        palette: {
+          type: "object",
+          description:
+            'Map of match key to {color: [r,g,b] 0-255, material: "Plaster"|"Glass"|...}. Keys match part-name suffixes by default, e.g. {"GLASS": {"color": [165,195,220], "material": "Glass"}, "CREAM": {"color": [240,228,200]}}.',
+        },
+        match: {
+          type: "string",
+          enum: ["suffix", "name"],
+          description:
+            'How palette keys match part names: "suffix" (after last underscore, default) or exact full name. Current material name is always tried last.',
+        },
+        clear_textures: {
+          type: "boolean",
+          description: "Also clear MeshPart TextureID on matched parts so flat palette colours show instead of baked dark textures (default false).",
+        },
+        studio_id: { type: "string", description: "Target Studio. Omit when only one is open." },
+        datamodel_type: {
+          type: "string",
+          enum: ["Edit", "Server", "Client"],
+          description: 'Which data model to retint in. Defaults to "Edit".',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "bloxmind_checkpoint",
+    description:
+      "Save the place to the cloud as a labelled checkpoint (Studio version history) before a destructive or experimental stage. Undo only survives the current Studio session; checkpoints survive restarts and give you a named restore point. Pair with bloxmind_undo: checkpoint first, build, undo if the stage fails.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        label: {
+          type: "string",
+          description: 'Short stage label for the save note, e.g. "before town hall rebuild". ASCII letters/digits/spaces/dashes are kept (max 60 chars).',
+        },
+        studio_id: { type: "string", description: "Target Studio. Omit when only one is open." },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: "bloxmind_doctor",
     description:
       "Health-probe the whole Studio path in one call: connection, plain execute_luau (including the wedged-recording failure), the capabilities the kernel needs (require, loadstring/setfenv, Lighting writes), kernel env and persistence, geometry QA, an undo/redo round-trip on a temporary probe part, and the upstream tool catalog. Run it when Studio calls fail mysteriously or a build stage misbehaves — it names the broken layer and the recovery instead of making you guess. The round-trip probe is net-neutral (create, undo, redo, verify, destroy); pass roundtrip=false for a read-only check.",
@@ -2836,6 +3391,26 @@ export async function callBloxMindTool(
       }
       return runSceneTool(args, context, options, ROOF_FIX, "__BLOXMIND_ROOF_ARGS__", scriptArgs);
     }
+    case "bloxmind_polish":
+      return runSceneTool(
+        args,
+        context,
+        options,
+        POLISH_FIX,
+        "__BLOXMIND_POLISH_ARGS__",
+        polishArgs(args),
+      );
+    case "bloxmind_materials":
+      return runSceneTool(
+        args,
+        context,
+        options,
+        MATERIALS_FIX,
+        "__BLOXMIND_MATERIALS_ARGS__",
+        materialsArgs(args),
+      );
+    case "bloxmind_checkpoint":
+      return checkpoint(args, context, options);
     case "bloxmind_doctor":
       return doctor(args, context, options);
     case "bloxmind_undo":
