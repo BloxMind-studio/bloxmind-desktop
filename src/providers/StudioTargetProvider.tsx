@@ -30,6 +30,16 @@ import type {
 
 export type StudioTargetStatus = "loading" | "ready" | "empty" | "error";
 
+/**
+ * Desktop-only affordances fail with a message naming the desktop app. A browser
+ * tab must not answer that by spending a model generation on a repair that can
+ * never install anything.
+ */
+export function isDesktopOnlyError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /(only available in|requires) the desktop app/i.test(message);
+}
+
 /** Studio's window label ends with a place ID nobody needs to read. */
 export function placeName(label: string): string {
   return label.replace(/\s*\(placeId:[^)]*\)$/, "");
@@ -435,8 +445,19 @@ export function StudioTargetProvider({ children }: { children: ReactNode }) {
             applyDiscovery(programs, operation, discoverySessionId),
           );
           if (operation === operationRef.current) setDiscoveryFailed(false);
-        } catch {
+        } catch (error) {
           if (operation !== operationRef.current) return;
+          if (isDesktopOnlyError(error)) {
+            // A browser tab has no bridge to install discovery programs, so the
+            // model-based repair below could never succeed; it just spun forever.
+            setStatus("empty");
+            setDiscoveryFailed(true);
+            setSelectingKey(null);
+            setError(
+              "Studio works in the BloxMind app window. This tab can chat, but it can't reach Studio.",
+            );
+            return;
+          }
           try {
             programsRef.current = null;
             const regenerated = await generatePrograms();
