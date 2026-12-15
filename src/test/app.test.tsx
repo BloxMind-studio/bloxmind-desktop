@@ -952,7 +952,11 @@ describe("User journeys", () => {
           },
           {
             info: { id: "msg_a2", sessionID: "s1", role: "assistant", time: time(3) },
-            parts: [textPart("part_a2", "msg_a2", "The stall is finished", 3)],
+            parts: [textPart("part_a2", "msg_a2", "Checking the shelves", 3)],
+          },
+          {
+            info: { id: "msg_a3", sessionID: "s1", role: "assistant", time: time(4) },
+            parts: [textPart("part_a3", "msg_a3", "The stall is finished", 4)],
           },
         ],
       }),
@@ -969,8 +973,13 @@ describe("User journeys", () => {
     });
 
     const panel = await screen.findByText("Tasks");
+    const intermediate = await screen.findByText("Checking the shelves");
     const finalReply = await screen.findByText("The stall is finished");
-    // Once the turn is idle, the panel sits above the agent's final reply.
+    // Once the turn is idle, the panel sits directly above the final reply,
+    // after the intermediate assistant messages of the same turn.
+    expect(
+      intermediate.compareDocumentPosition(panel) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
     expect(
       panel.compareDocumentPosition(finalReply) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();

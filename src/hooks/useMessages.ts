@@ -227,9 +227,9 @@ export function useMessageHasError(messageId: string | null): boolean {
  * The id of the message after which the todo panel anchors. While the turn is
  * live (`followLiveTurn`) it stays with the streaming tail, so the panel sits
  * at the bottom as the agent works. Once the turn settles it anchors right
- * after the message that wrote the newest todos, which puts the panel above
- * the agent's final reply. Null while the history has no todo write yet (or
- * hasn't loaded).
+ * above the turn's closing reply, which puts the panel above the agent's final
+ * message instead of below it. Null while the history has no todo write yet
+ * (or hasn't loaded).
  */
 export function useTodoAnchorMessageId(followLiveTurn = true): string | null {
   const { activeSessionId } = useActiveSession();
@@ -256,7 +256,6 @@ export function useTodoAnchorMessageId(followLiveTurn = true): string | null {
             }
           });
           if (lastWriteIndex === -1) return null;
-          if (!followLiveTurn) return cache.messageIds[lastWriteIndex];
           let endIndex = lastWriteIndex;
           while (
             endIndex + 1 < cache.messageIds.length &&
@@ -264,6 +263,9 @@ export function useTodoAnchorMessageId(followLiveTurn = true): string | null {
           ) {
             endIndex += 1;
           }
+          // Live: follow the streaming tail. Idle: sit right above the turn's
+          // closing reply, or after the todo write when it is the last message.
+          if (!followLiveTurn) return cache.messageIds[Math.max(lastWriteIndex, endIndex - 1)];
           return cache.messageIds[endIndex];
         },
         [followLiveTurn],
