@@ -101,6 +101,17 @@ electron/               # Electron main process and preload bridge
 | `pnpm typecheck` | Type-check app, Electron, and release scripts |
 | `pnpm lint` | Lint frontend code (Biome) |
 
+## Bundled skills
+
+BloxMind ships its own Studio skills and vendors the free
+[SyphoDev Roblox skills](https://github.com/SyphoDev-yt/roblox-ai-skills). The
+pack is adapted for BloxMind by the `roblox-ai-skills` skill, which maps its
+Rojo, disk and Claude Code steps onto the Studio MCP, `bloxmind_*` tools and
+Blender MCP. The pack's licence and third-party notices are in
+`.agents/skills/roblox-ai-skills-LICENSE.txt` and
+`.agents/skills/roblox-ai-skills-THIRD_PARTY_NOTICES.txt`. Source channel:
+[SyphoDev on YouTube](https://www.youtube.com/@SyphoDev).
+
 ## Tech stack
 
 - **Frontend**: React 18, TypeScript, TanStack React Query, Tailwind CSS

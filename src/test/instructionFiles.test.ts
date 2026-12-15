@@ -208,9 +208,12 @@ describe("global engine instructions", () => {
       "animate-roblox-characters",
       "geometry-z-fighting-fixer",
       "professional-worldbuilding",
+      "roblox-ai-skills",
     ]) {
       expect(once).toContain(skill);
     }
+    expect(once).toContain("SyphoDev");
+    expect(once).toContain("roblox-code");
 
     // Reapplying after the folder changes replaces just BloxMind's block.
     const again = withModelsFolderInstruction(`${once}\n\nMore of my rules`, "C:\\other\\Models");
