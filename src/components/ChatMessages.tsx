@@ -24,6 +24,7 @@ import { ModelCard } from "@/components/ModelCard";
 import { PermissionPrompt } from "@/components/PermissionPrompt";
 import { RobloxInstanceCard } from "@/components/RobloxInstanceCard";
 import type { HighlightLanguage } from "@/components/SyntaxHighlightedOutput";
+import { formatDuration } from "@/lib/formatDuration";
 import type { Part, QuestionAnswer, QuestionRequest, SessionStatus, Todo } from "@/lib/opencode";
 import { useExplorerReference } from "@/providers/ExplorerReferenceProvider";
 
@@ -565,10 +566,7 @@ const BashToolView = memo(function BashToolView({
         />
       )}
       {status === "running" && (
-        <div className="mt-1 flex items-center gap-1.5 text-[10px] text-amber-600 dark:text-amber-400">
-          <span className="inline-block h-1 w-1 animate-pulse rounded-full bg-amber-400" />
-          Running...
-        </div>
+        <div className="mt-1 text-[10px] text-amber-600 dark:text-amber-400">Running...</div>
       )}
     </div>
   );
@@ -650,13 +648,7 @@ const EditToolView = memo(function EditToolView({
   );
 });
 
-const ReadToolView = memo(function ReadToolView({
-  input,
-  status,
-}: {
-  input: Record<string, unknown>;
-  status: string;
-}) {
+const ReadToolView = memo(function ReadToolView({ input }: { input: Record<string, unknown> }) {
   const filePath = inputField(input, "filePath");
   const shortPath = filePath.split("/").slice(-3).join("/");
   return (
@@ -678,20 +670,11 @@ const ReadToolView = memo(function ReadToolView({
       <span className="font-mono text-muted-foreground" title={filePath}>
         {shortPath}
       </span>
-      {status === "running" && (
-        <span className="inline-block h-1 w-1 animate-pulse rounded-full bg-amber-400" />
-      )}
     </div>
   );
 });
 
-const WriteToolView = memo(function WriteToolView({
-  input,
-  status,
-}: {
-  input: Record<string, unknown>;
-  status: string;
-}) {
+const WriteToolView = memo(function WriteToolView({ input }: { input: Record<string, unknown> }) {
   const filePath = inputField(input, "filePath");
   const shortPath = filePath.split("/").slice(-3).join("/");
   return (
@@ -715,20 +698,11 @@ const WriteToolView = memo(function WriteToolView({
       <span className="font-mono text-muted-foreground" title={filePath}>
         {shortPath}
       </span>
-      {status === "running" && (
-        <span className="inline-block h-1 w-1 animate-pulse rounded-full bg-amber-400" />
-      )}
     </div>
   );
 });
 
-const GlobToolView = memo(function GlobToolView({
-  input,
-  status,
-}: {
-  input: Record<string, unknown>;
-  status: string;
-}) {
+const GlobToolView = memo(function GlobToolView({ input }: { input: Record<string, unknown> }) {
   const pattern = inputField(input, "pattern");
   return (
     <div className="flex items-center gap-1.5 text-[11px]">
@@ -747,20 +721,11 @@ const GlobToolView = memo(function GlobToolView({
         <line x1="21" y1="21" x2="16.65" y2="16.65" />
       </svg>
       <span className="font-mono text-muted-foreground">{pattern}</span>
-      {status === "running" && (
-        <span className="inline-block h-1 w-1 animate-pulse rounded-full bg-amber-400" />
-      )}
     </div>
   );
 });
 
-const GrepToolView = memo(function GrepToolView({
-  input,
-  status,
-}: {
-  input: Record<string, unknown>;
-  status: string;
-}) {
+const GrepToolView = memo(function GrepToolView({ input }: { input: Record<string, unknown> }) {
   const pattern = inputField(input, "pattern");
   const include = inputField(input, "include");
   return (
@@ -782,20 +747,11 @@ const GrepToolView = memo(function GrepToolView({
       <span className="font-mono text-muted-foreground">
         /{pattern}/{include ? ` in ${include}` : ""}
       </span>
-      {status === "running" && (
-        <span className="inline-block h-1 w-1 animate-pulse rounded-full bg-amber-400" />
-      )}
     </div>
   );
 });
 
-const TaskToolView = memo(function TaskToolView({
-  input,
-  status,
-}: {
-  input: Record<string, unknown>;
-  status: string;
-}) {
+const TaskToolView = memo(function TaskToolView({ input }: { input: Record<string, unknown> }) {
   const description = inputField(input, "description");
   const agentType = inputField(input, "subagent_type");
   return (
@@ -820,19 +776,14 @@ const TaskToolView = memo(function TaskToolView({
         {description || "Subtask"}
         {agentType && <span className="ml-1 text-[10px] text-violet-500">({agentType})</span>}
       </span>
-      {status === "running" && (
-        <span className="inline-block h-1 w-1 animate-pulse rounded-full bg-violet-400" />
-      )}
     </div>
   );
 });
 
 const WebFetchToolView = memo(function WebFetchToolView({
   input,
-  status,
 }: {
   input: Record<string, unknown>;
-  status: string;
 }) {
   const url = inputField(input, "url");
   let displayUrl = url;
@@ -862,9 +813,6 @@ const WebFetchToolView = memo(function WebFetchToolView({
       <span className="font-mono text-muted-foreground" title={url}>
         {displayUrl}
       </span>
-      {status === "running" && (
-        <span className="inline-block h-1 w-1 animate-pulse rounded-full bg-amber-400" />
-      )}
     </div>
   );
 });
@@ -936,9 +884,6 @@ const ExecuteToolView = memo(function ExecuteToolView({
           {status === "completed" ? "Ran code" : "Running code"}
         </span>
         {detail && <span className="min-w-0 truncate text-muted-foreground/70">{detail}</span>}
-        {status === "running" && (
-          <span className="inline-block h-1 w-1 animate-pulse rounded-full bg-amber-400" />
-        )}
       </div>
       {code && (
         <InlineDisclosure text={code} tone="output" previewLines={3} language="javascript" />
@@ -967,9 +912,6 @@ const DefaultToolView = memo(function DefaultToolView({
           {tool || "Working"}
         </span>
         {title && <span className="min-w-0 break-words text-muted-foreground">- {title}</span>}
-        {status === "running" && (
-          <span className="inline-block h-1 w-1 animate-pulse rounded-full bg-amber-400" />
-        )}
       </div>
       {status === "completed" && output && (
         <InlineDisclosure
@@ -1302,17 +1244,17 @@ const ToolPartView = memo(function ToolPartView({
       case "patch":
         return <PatchToolView input={input} status={status} />;
       case "read":
-        return <ReadToolView input={input} status={status} />;
+        return <ReadToolView input={input} />;
       case "write":
-        return <WriteToolView input={input} status={status} />;
+        return <WriteToolView input={input} />;
       case "glob":
-        return <GlobToolView input={input} status={status} />;
+        return <GlobToolView input={input} />;
       case "grep":
-        return <GrepToolView input={input} status={status} />;
+        return <GrepToolView input={input} />;
       case "task":
-        return <TaskToolView input={input} status={status} />;
+        return <TaskToolView input={input} />;
       case "webfetch":
-        return <WebFetchToolView input={input} status={status} />;
+        return <WebFetchToolView input={input} />;
       case "execute":
         return <ExecuteToolView input={input} output={output} status={status} />;
       case "todowrite":
@@ -2440,7 +2382,7 @@ const AgentActivityBar = memo(function AgentActivityBar({
           )}
           {elapsed !== null && (
             <span className="ml-auto shrink-0 tabular-nums text-[10px] text-muted-foreground/60">
-              {elapsed}s
+              {formatDuration(elapsed)}
             </span>
           )}
         </div>
