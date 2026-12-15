@@ -2407,7 +2407,7 @@ function ChatMessages() {
   const sessionStatus = useSessionStatus(activeSessionId);
   const isBusy = isSessionWorking(sessionStatus);
   const todos = useTodos();
-  const todoAnchorMessageId = useTodoAnchorMessageId();
+  const todoAnchorMessageId = useTodoAnchorMessageId(isBusy);
   const activeQuestion = useActiveQuestion();
   const activePermission = useActivePermission();
   const answerQuestion = useAnswerQuestion();

@@ -907,6 +907,75 @@ describe("User journeys", () => {
     expect(panel.compareDocumentPosition(followUp) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
+  it("settles the task panel above the final reply once the turn finishes", async () => {
+    const session = makeSession("s1", "Settled Todo Session");
+    const base = Date.now();
+    const time = (offset: number) => ({ created: base + offset, updated: base + offset });
+    const textPart = (id: string, messageID: string, text: string, offset: number) => ({
+      id,
+      messageID,
+      sessionID: "s1",
+      type: "text",
+      text,
+      time: time(offset),
+    });
+    const client = createClient({
+      get: vi.fn().mockResolvedValue({ data: session }),
+      messages: vi.fn().mockResolvedValue({
+        data: [
+          {
+            info: { id: "msg_u1", sessionID: "s1", role: "user", time: time(1) },
+            parts: [textPart("part_u1", "msg_u1", "Build a market stall", 1)],
+          },
+          {
+            info: { id: "msg_a1", sessionID: "s1", role: "assistant", time: time(2) },
+            parts: [
+              {
+                id: "part_todo",
+                messageID: "msg_a1",
+                sessionID: "s1",
+                type: "tool",
+                tool: "todowrite",
+                callID: "call_1",
+                state: {
+                  status: "completed",
+                  input: {
+                    todos: [{ content: "Build shelves", status: "completed", priority: "high" }],
+                  },
+                  output: "",
+                  title: "todowrite",
+                  time: time(2),
+                },
+                time: time(2),
+              },
+            ],
+          },
+          {
+            info: { id: "msg_a2", sessionID: "s1", role: "assistant", time: time(3) },
+            parts: [textPart("part_a2", "msg_a2", "The stall is finished", 3)],
+          },
+        ],
+      }),
+      todo: vi.fn().mockResolvedValue({
+        data: [{ content: "Build shelves", status: "completed", priority: "high" }],
+      }),
+    });
+    const queryClient = createQueryClient();
+    seedReadyState(queryClient, { sessions: [session] });
+
+    render(<TestApp client={client} queryClient={queryClient} />);
+    await act(async () => {
+      fireEvent.click(await screen.findByText("Settled Todo Session"));
+    });
+
+    const panel = await screen.findByText("Tasks");
+    const finalReply = await screen.findByText("The stall is finished");
+    // Once the turn is idle, the panel sits above the agent's final reply.
+    expect(
+      panel.compareDocumentPosition(finalReply) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
   it("shows permission prompt and user can approve it", async () => {
     const session = makeSession("s1", "My Session");
     const permRequest = {

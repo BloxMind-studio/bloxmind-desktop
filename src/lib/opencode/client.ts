@@ -359,6 +359,28 @@ export function createOpencodeClient(config: OpencodeClientConfig): OpencodeClie
   }) as ReturnType<typeof OC.OpenCode.make>;
   const dir = config.directory;
 
+  /**
+   * OpenCode answers before its plugins have loaded, at startup and after a reload, with models and
+   * providers missing. It lists no plugins until they all have. Gives up quietly, because a partial
+   * list is corrected by `provider.updated`.
+   */
+  const pluginsLoaded = async () => {
+    const plugin = oc2.plugin as
+      | { list?: (input: unknown, options?: unknown) => Promise<unknown> }
+      | undefined;
+    if (typeof plugin?.list !== "function") return;
+    const deadline = Date.now() + 15_000;
+    while (Date.now() < deadline) {
+      try {
+        const result = await plugin.list(withDirectory(dir, {}) as never, {});
+        if (unwrapList(result).length > 0) return;
+      } catch {
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  };
+
   /** OC2 credentials reference an integration id; map the OC1 provider id to it. */
   const resolveIntegrationID = async (providerID: string, opts?: V1Options): Promise<string> => {
     try {
@@ -474,8 +496,12 @@ export function createOpencodeClient(config: OpencodeClientConfig): OpencodeClie
           );
           const raw = (res as any)?.data ?? res;
           const items = Array.isArray(raw?.data) ? raw.data : Array.isArray(raw) ? raw : [];
+          // message.list returns newest first and its order is not a contract,
+          // so keep the todowrite from the newest message by timestamp.
           let todos: unknown[] = [];
+          let newest = Number.NEGATIVE_INFINITY;
           for (const message of items) {
+            const created = Number(message?.time?.created ?? 0);
             const content = Array.isArray(message?.content) ? message.content : [];
             for (const entry of content) {
               const name = String(entry?.name ?? "");
@@ -486,7 +512,10 @@ export function createOpencodeClient(config: OpencodeClientConfig): OpencodeClie
                 continue;
               }
               const candidate = entry?.state?.input?.todos ?? entry?.state?.metadata?.todos;
-              if (Array.isArray(candidate)) todos = candidate;
+              if (Array.isArray(candidate) && created >= newest) {
+                todos = candidate;
+                newest = created;
+              }
             }
           }
           return { data: todos };
@@ -710,6 +739,7 @@ export function createOpencodeClient(config: OpencodeClientConfig): OpencodeClie
       list: async (input?: Record<string, unknown>, opts?: V1Options) => {
         // OC2 splits providers/models; rebuild OC1 `{ all, default, connected }`.
         try {
+          await pluginsLoaded();
           const [providers, models, defaultModel, integrations] = await Promise.all([
             oc2.provider.list(
               withDirectory(dir, (input ?? {}) as Record<string, unknown>) as never,
@@ -740,6 +770,7 @@ export function createOpencodeClient(config: OpencodeClientConfig): OpencodeClie
       auth: async (_input?: Record<string, unknown>, opts?: V1Options) => {
         // OC2 integrations -> OC1 `{ [providerID]: ProviderAuthMethod[] }`.
         try {
+          await pluginsLoaded();
           const [providers, integrations] = await Promise.all([
             oc2.provider
               .list(withDirectory(dir, {}) as never, { signal: opts?.signal } as never)
@@ -887,6 +918,7 @@ export function createOpencodeClient(config: OpencodeClientConfig): OpencodeClie
     command: {
       // OC2 list endpoints return `{ location, data: [] }`; hand back the array.
       list: async (input?: Record<string, unknown>, opts?: V1Options) => {
+        await pluginsLoaded();
         const res = await oc2.command.list(
           withDirectory(dir, (input ?? {}) as Record<string, unknown>) as never,
           { signal: opts?.signal } as never,

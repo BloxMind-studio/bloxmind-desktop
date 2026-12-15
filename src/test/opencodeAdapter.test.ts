@@ -96,6 +96,51 @@ describe("OC2 OAuth adapter (stubbed engine)", () => {
   });
 });
 
+describe("OC2 todo derivation", () => {
+  function stubMessages(messages: unknown[]) {
+    return vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/api/session/s1/message") {
+        return new Response(JSON.stringify({ data: messages }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response("{}", { status: 404, headers: { "content-type": "application/json" } });
+    }) as unknown as typeof fetch;
+  }
+
+  it("takes the newest todowrite even though messages list newest first", async () => {
+    const older = [{ content: "Old plan", status: "in_progress", priority: "high" }];
+    const newer = [
+      { content: "Old plan", status: "completed", priority: "high" },
+      { content: "New plan", status: "in_progress", priority: "high" },
+    ];
+    const fetchImpl = stubMessages([
+      // message.list answers newest first, so the panel must not keep the oldest plan.
+      {
+        id: "m2",
+        time: { created: 20 },
+        content: [{ type: "tool", name: "todowrite", state: { input: { todos: newer } } }],
+      },
+      {
+        id: "m1",
+        time: { created: 10 },
+        content: [{ type: "tool", name: "todowrite", state: { input: { todos: older } } }],
+      },
+    ]);
+    const client = createOpencodeClient({
+      baseUrl: "http://127.0.0.1:1",
+      directory: "ws",
+      fetch: fetchImpl,
+    });
+
+    const res = await client.session.todo({ sessionID: "s1" });
+
+    expect(res.data).toEqual(newer);
+  });
+});
+
 describe("OC2 permission normalization", () => {
   it("maps OC2 asked/list requests to the OC1 shape the UI renders", () => {
     const normalized = normalizePermissionRequest({

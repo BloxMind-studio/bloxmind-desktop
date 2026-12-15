@@ -224,13 +224,14 @@ export function useMessageHasError(messageId: string | null): boolean {
 }
 
 /**
- * The id of the last message in the task turn that most recently wrote the
- * session's todo list, extended through the consecutive assistant messages
- * that close that turn. The todo panel anchors just after this message so it
- * stays with its turn once newer messages are added below it. Null while the
- * history has no todo write yet (or hasn't loaded).
+ * The id of the message after which the todo panel anchors. While the turn is
+ * live (`followLiveTurn`) it stays with the streaming tail, so the panel sits
+ * at the bottom as the agent works. Once the turn settles it anchors right
+ * after the message that wrote the newest todos, which puts the panel above
+ * the agent's final reply. Null while the history has no todo write yet (or
+ * hasn't loaded).
  */
-export function useTodoAnchorMessageId(): string | null {
+export function useTodoAnchorMessageId(followLiveTurn = true): string | null {
   const { activeSessionId } = useActiveSession();
   const { client, ready } = useOpenCodeClient();
   const queryClient = useQueryClient();
@@ -243,26 +244,30 @@ export function useTodoAnchorMessageId(): string | null {
           ? fetchMessages(client, queryClient, activeSessionId)
           : Promise.resolve(EMPTY_CACHE),
       enabled: ready && !!client && !!activeSessionId,
-      select: useCallback((cache: MessagesCache) => {
-        let lastWriteIndex = -1;
-        cache.messageIds.forEach((id, index) => {
-          const parts = cache.messagesById[id]?.parts;
-          if (
-            parts?.some((part) => part.type === "tool" && baseToolName(part.tool) === "todowrite")
+      select: useCallback(
+        (cache: MessagesCache) => {
+          let lastWriteIndex = -1;
+          cache.messageIds.forEach((id, index) => {
+            const parts = cache.messagesById[id]?.parts;
+            if (
+              parts?.some((part) => part.type === "tool" && baseToolName(part.tool) === "todowrite")
+            ) {
+              lastWriteIndex = index;
+            }
+          });
+          if (lastWriteIndex === -1) return null;
+          if (!followLiveTurn) return cache.messageIds[lastWriteIndex];
+          let endIndex = lastWriteIndex;
+          while (
+            endIndex + 1 < cache.messageIds.length &&
+            cache.messagesById[cache.messageIds[endIndex + 1]]?.info.role === "assistant"
           ) {
-            lastWriteIndex = index;
+            endIndex += 1;
           }
-        });
-        if (lastWriteIndex === -1) return null;
-        let endIndex = lastWriteIndex;
-        while (
-          endIndex + 1 < cache.messageIds.length &&
-          cache.messagesById[cache.messageIds[endIndex + 1]]?.info.role === "assistant"
-        ) {
-          endIndex += 1;
-        }
-        return cache.messageIds[endIndex];
-      }, []),
+          return cache.messageIds[endIndex];
+        },
+        [followLiveTurn],
+      ),
     }).data ?? null
   );
 }
