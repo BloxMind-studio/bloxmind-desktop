@@ -368,29 +368,45 @@ describe("User journeys", () => {
     expect(await screen.findByText("Copy support bundle")).toBeVisible();
   });
 
-  it("shows the routing decision on a Blender-routed user message", async () => {
-    const { rememberRoutingNote } = await import("@/lib/routingNotes");
-    const { route3DRequest } = await import("@/lib/toolRouting");
-    const raw = "# City\n\nBuild a detailed open-world city";
-    rememberRoutingNote("s1", raw, route3DRequest(raw, { blenderAvailable: true }));
-
+  it("shows the routing mark set by the AI's Blender tool use", async () => {
     const session = makeSession("s1", "Routing Session");
     const time = { created: Date.now(), updated: Date.now() };
+    const textPart = (id: string, messageID: string, text: string) => ({
+      id,
+      messageID,
+      sessionID: "s1",
+      type: "text",
+      text,
+      time,
+    });
     const client = createClient({
       get: vi.fn().mockResolvedValue({ data: session }),
       messages: vi.fn().mockResolvedValue({
         data: [
           {
             info: { id: "msg_u", sessionID: "s1", role: "user", time },
+            parts: [textPart("part_u", "msg_u", "Build a detailed open-world city")],
+          },
+          {
+            info: { id: "msg_a", sessionID: "s1", role: "assistant", time },
             parts: [
               {
-                id: "part_u",
-                messageID: "msg_u",
+                id: "part_tool",
+                messageID: "msg_a",
                 sessionID: "s1",
-                type: "text",
-                text: "City\n\nBuild a detailed open-world city",
+                type: "tool",
+                tool: "blender_execute_blender_code",
+                callID: "call_1",
+                state: {
+                  status: "completed",
+                  input: {},
+                  output: "",
+                  title: "Blender",
+                  time,
+                },
                 time,
               },
+              textPart("part_a", "msg_a", "The city is ready."),
             ],
           },
         ],
@@ -404,7 +420,7 @@ describe("User journeys", () => {
       fireEvent.click(await screen.findByText("Routing Session"));
     });
 
-    expect(await screen.findByText(/Blender modeling → export to Roblox Studio/)).toBeVisible();
+    expect(await screen.findByText("Blender modeling")).toBeVisible();
   });
 
   it("reopens the session that was open before the app restarted", async () => {

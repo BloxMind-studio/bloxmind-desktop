@@ -83,8 +83,9 @@ const Toaster = ({ ...props }: ToasterProps) => {
       theme={resolvedTheme}
       className="toaster group"
       position="top-right"
-      closeButton
+      visibleToasts={3}
       gap={8}
+      offset={12}
       icons={{
         error: <ErrorIcon />,
         success: <SuccessIcon />,

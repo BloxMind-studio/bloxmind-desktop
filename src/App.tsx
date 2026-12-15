@@ -19,10 +19,10 @@ function AppInner() {
 
   return (
     <main className="flex h-full flex-col overflow-hidden">
-      <div className="app-titlebar flex h-9 shrink-0 items-center justify-between gap-3 border-b bg-card px-3">
-        <div className="flex items-center gap-1.5" title="BloxMind">
+      <div className="app-titlebar flex h-10 shrink-0 items-center justify-between gap-3 border-b border-border/70 bg-card px-3">
+        <div className="flex items-center gap-2" title="BloxMind">
           <BloxMindLogo size={18} />
-          <span className="font-serif text-[12px] italic text-foreground">BloxMind</span>
+          <span className="font-serif text-[13px] italic text-foreground">BloxMind</span>
         </div>
         <div />
       </div>

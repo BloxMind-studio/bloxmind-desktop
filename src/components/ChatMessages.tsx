@@ -15,9 +15,11 @@ import {
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 import Markdown, { type Components, defaultUrlTransform, type UrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { toast } from "sonner";
+import { BloxMindLogo } from "@/components/BloxMindLogo";
 import { ModelCard } from "@/components/ModelCard";
 import { PermissionPrompt } from "@/components/PermissionPrompt";
 import { RobloxInstanceCard } from "@/components/RobloxInstanceCard";
@@ -119,7 +121,7 @@ import {
 } from "@/lib/modelError";
 import { modelLinksIn } from "@/lib/modelLinks";
 import { qk } from "@/lib/queryKeys";
-import { routingNoteFor } from "@/lib/routingNotes";
+import { routingMarkFor } from "@/lib/routingNotes";
 import { playResponseReady } from "@/lib/soundEffects";
 import type { MessagesCache } from "@/lib/sseDispatch";
 import { baseToolName } from "@/lib/toolName";
@@ -295,54 +297,60 @@ const LightboxProvider = memo(function LightboxProvider({
 
 // ── Inline BloxMind thinking indicator ────────────────────────────────────
 
+function BloxMindFace({ className = "h-5 w-5" }: { className?: string }) {
+  return (
+    <svg
+      width="20"
+      height="20"
+      viewBox="0 0 512 512"
+      fill="none"
+      xmlns="http://www.w3.org/2000/svg"
+      className={`BloxMind-face-think shrink-0 ${className}`}
+      aria-hidden="true"
+    >
+      <g transform="rotate(-15 256 256)">
+        <rect
+          x="64"
+          y="64"
+          width="384"
+          height="384"
+          rx="64"
+          fill="currentColor"
+          className="text-foreground"
+        />
+        <rect
+          className="BloxMind-eye"
+          x="148"
+          y="140"
+          width="56"
+          height="56"
+          rx="18"
+          fill="var(--background)"
+        />
+        <rect
+          className="BloxMind-eye"
+          x="308"
+          y="140"
+          width="56"
+          height="56"
+          rx="18"
+          fill="var(--background)"
+        />
+        <path
+          d="M172 296C172 296 204 336 256 336C308 336 340 296 340 296"
+          stroke="var(--background)"
+          strokeWidth="26"
+          strokeLinecap="round"
+        />
+      </g>
+    </svg>
+  );
+}
+
 function BloxMindThinking({ label = "Thinking..." }: { label?: string }) {
   return (
     <div className="glass-panel flex min-h-[21px] items-center gap-2 rounded-lg px-2.5 py-1.5 text-[13px] leading-relaxed text-muted-foreground">
-      <svg
-        width="20"
-        height="20"
-        viewBox="0 0 512 512"
-        fill="none"
-        xmlns="http://www.w3.org/2000/svg"
-        className="BloxMind-face-think shrink-0"
-        aria-hidden="true"
-      >
-        <g transform="rotate(-15 256 256)">
-          <rect
-            x="64"
-            y="64"
-            width="384"
-            height="384"
-            rx="64"
-            fill="currentColor"
-            className="text-foreground"
-          />
-          <rect
-            className="BloxMind-eye"
-            x="148"
-            y="140"
-            width="56"
-            height="56"
-            rx="18"
-            fill="var(--background)"
-          />
-          <rect
-            className="BloxMind-eye"
-            x="308"
-            y="140"
-            width="56"
-            height="56"
-            rx="18"
-            fill="var(--background)"
-          />
-          <path
-            d="M172 296C172 296 204 336 256 336C308 336 340 296 340 296"
-            stroke="var(--background)"
-            strokeWidth="26"
-            strokeLinecap="round"
-          />
-        </g>
-      </svg>
+      <BloxMindFace />
       <span>{label}</span>
       <span className="flex gap-0.5">
         <span className="BloxMind-dot h-1 w-1 rounded-full bg-foreground/20" />
@@ -350,6 +358,105 @@ function BloxMindThinking({ label = "Thinking..." }: { label?: string }) {
         <span className="BloxMind-dot h-1 w-1 rounded-full bg-foreground/20 [animation-delay:300ms]" />
       </span>
     </div>
+  );
+}
+
+type ToolPart = Extract<Part, { type: "tool" }>;
+
+function toolStateTitle(part: ToolPart): string | null {
+  const title = (part.state as { title?: unknown }).title;
+  return typeof title === "string" && title.trim() ? title.trim() : null;
+}
+
+const TOOL_ACTIONS: Record<string, string> = {
+  bash: "Running command",
+  edit: "Editing file",
+  write: "Writing file",
+  patch: "Applying patch",
+  read: "Reading file",
+  glob: "Searching files",
+  grep: "Searching code",
+  task: "Delegating a task",
+  webfetch: "Reading a web page",
+  todowrite: "Updating the plan",
+  execute: "Running a step",
+  inspect_instance: "Inspecting Studio",
+};
+
+/** A short, human description of one tool call: what it is doing, and to what. */
+function activitySummary(part: ToolPart): { action: string; detail: string | null } {
+  const tool = baseToolName(part.tool);
+  const input = part.state.input ?? {};
+  const raw =
+    toolStateTitle(part) ??
+    (tool === "bash"
+      ? inputField(input, "description") || inputField(input, "command")
+      : tool === "edit" || tool === "read" || tool === "write"
+        ? inputField(input, "filePath")
+        : "");
+  const detail = raw ? raw.split(/[\\/]/).slice(-2).join("/") : null;
+  return { action: TOOL_ACTIONS[tool] ?? (tool ? `Using ${tool}` : "Working"), detail };
+}
+
+function useElapsed(start: number | null, active: boolean): number | null {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!active || start === null) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [active, start]);
+  return start === null ? null : Math.max(0, Math.floor((now - start) / 1000));
+}
+
+function ToolStatusIcon({ status }: { status: string }) {
+  if (status === "running") {
+    return (
+      <span className="relative flex h-2.5 w-2.5">
+        <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-amber-400 opacity-60" />
+        <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-amber-400" />
+      </span>
+    );
+  }
+  if (status === "error") {
+    return (
+      <svg
+        width="11"
+        height="11"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        className="text-[#cf222e] dark:text-[#ff7b72]"
+        aria-hidden="true"
+      >
+        <line x1="18" y1="6" x2="6" y2="18" />
+        <line x1="6" y1="6" x2="18" y2="18" />
+      </svg>
+    );
+  }
+  if (status !== "completed") {
+    return (
+      <span className="inline-block h-2 w-2 rounded-full border-2 border-muted-foreground/30" />
+    );
+  }
+  return (
+    <svg
+      width="11"
+      height="11"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className="text-emerald-500"
+      aria-hidden="true"
+    >
+      <polyline points="20 6 9 17 4 12" />
+    </svg>
   );
 }
 
@@ -857,7 +964,7 @@ const DefaultToolView = memo(function DefaultToolView({
     <div className="min-w-0">
       <div className="flex min-w-0 items-center gap-1.5 text-[13px] leading-relaxed">
         <span className="min-w-0 break-all font-medium text-muted-foreground/75 transition-colors hover:text-muted-foreground">
-          {tool}
+          {tool || "Working"}
         </span>
         {title && <span className="min-w-0 break-words text-muted-foreground">- {title}</span>}
         {status === "running" && (
@@ -1075,6 +1182,9 @@ const TextPartView = memo(
     // urgent render cheap (it re-renders against the previous text, which the
     // memo above skips) and collapses intermediate parses into one per commit.
     const text = useDeferredValue(part.text);
+    // Streamed messages can hold empty or whitespace-only text parts. They must
+    // not leave an empty card behind.
+    if (text.trim().length === 0) return null;
     return (
       <div className="select-text text-[13px] leading-relaxed">
         <MessageText text={text} />
@@ -1159,7 +1269,7 @@ const ReasoningPartView = memo(function ReasoningPartView({
 }: {
   part: Extract<Part, { type: "reasoning" }>;
 }) {
-  if (!part.text) return null;
+  if (!part.text.trim()) return null;
   return <InlineDisclosure text={part.text} />;
 });
 
@@ -1226,10 +1336,6 @@ const ToolPartView = memo(function ToolPartView({
       {renderToolContent()}
     </div>
   );
-});
-
-const StepPartView = memo(function StepPartView() {
-  return <div className="h-6" aria-hidden="true" />;
 });
 
 const RetryPartView = memo(function RetryPartView({
@@ -1473,27 +1579,29 @@ const ModelErrorCard = memo(function ModelErrorCard({
 // ── Collapsible thinking block ──────────────────────────────────────────
 
 const ThinkingBlock = memo(function ThinkingBlock({ parts }: { parts: Part[] }) {
-  const [isOpen, setIsOpen] = useState(false);
+  const streaming = useContext(StreamingMessageContext);
+  // Open the step list by itself while the agent works, and remember a manual choice.
+  const [userOpen, setUserOpen] = useState<boolean | null>(null);
+  const isOpen = userOpen ?? streaming;
 
-  if (parts.length === 0) return null;
+  const toolParts = parts.filter((p): p is ToolPart => p.type === "tool");
+  const running = [...toolParts].reverse().find((p) => p.state.status === "running");
+  const summary = running ? activitySummary(running) : null;
+  const active = Boolean(running) || streaming;
 
-  const toolNames = parts
-    .filter((p) => p.type === "tool")
-    .map((p) => baseToolName((p as Extract<Part, { type: "tool" }>).tool))
-    .filter((name, idx, arr) => arr.indexOf(name) === idx);
+  const hasTools = toolParts.length > 0;
+  const hasReasoning = parts.some((p) => p.type === "reasoning" && p.text.trim().length > 0);
 
-  const hasTools = toolNames.length > 0;
-  const hasReasoning = parts.some((p) => p.type === "reasoning");
-  const hasSteps = parts.some((p) => p.type === "step-start" || p.type === "step-finish");
-
-  if (!hasTools && !hasReasoning && !hasSteps) return null;
+  // Step markers alone have nothing to show; an empty panel would look broken.
+  if (!hasTools && !hasReasoning) return null;
 
   return (
     <div className="mb-2">
       <button
         type="button"
-        onClick={() => setIsOpen((open) => !open)}
-        className="flex w-full items-center gap-1.5 rounded-md bg-muted/50 px-2.5 py-1.5 text-[11px] text-muted-foreground transition-colors hover:bg-muted"
+        aria-expanded={isOpen}
+        onClick={() => setUserOpen(!isOpen)}
+        className="flex w-full min-w-0 items-center gap-2 rounded-lg border border-border/60 bg-muted/30 px-2.5 py-1.5 text-[11px] text-muted-foreground transition-colors hover:bg-muted/60"
       >
         <svg
           width="12"
@@ -1504,49 +1612,65 @@ const ThinkingBlock = memo(function ThinkingBlock({ parts }: { parts: Part[] }) 
           strokeWidth="2"
           strokeLinecap="round"
           strokeLinejoin="round"
-          className={`transition-transform ${isOpen ? "rotate-90" : ""}`}
+          className={`shrink-0 text-muted-foreground/60 transition-transform ${isOpen ? "rotate-90" : ""}`}
         >
           <polyline points="9 18 15 12 9 6" />
         </svg>
-        <svg
-          width="12"
-          height="12"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          className="shrink-0"
-        >
-          <circle cx="12" cy="12" r="10" />
-          <path d="M12 16v-4" />
-          <path d="M12 8h.01" />
-        </svg>
-        <span className="font-medium">
-          {hasTools ? `Thought process` : "Reasoning"}
+        <span className="shrink-0 font-medium text-foreground/80">
+          {hasTools ? "Thought process" : "Reasoning"}
+        </span>
+        {summary && (
+          <span className="min-w-0 truncate text-muted-foreground/70">
+            · {summary.action}
+            {summary.detail ? `: ${summary.detail}` : ""}
+          </span>
+        )}
+        <span className="ml-auto flex shrink-0 items-center gap-1.5 tabular-nums text-muted-foreground/55">
+          {!active && (
+            <span className="text-[10px] font-medium text-emerald-600/80 dark:text-emerald-400/80">
+              Done
+            </span>
+          )}
           {hasTools && (
-            <span className="ml-1 text-muted-foreground/60">({toolNames.join(", ")})</span>
+            <span>
+              {toolParts.length} {toolParts.length === 1 ? "step" : "steps"}
+            </span>
           )}
         </span>
       </button>
       {isOpen && (
-        <div className="mt-1.5 space-y-1.5 border-l-2 border-muted pl-3">
+        <div className="mt-1.5 space-y-2 border-l border-border/70 pl-3">
           {parts.map((part) => {
             switch (part.type) {
-              case "reasoning":
+              case "reasoning": {
+                if (!part.text.trim()) return null;
+                const end = (part as { time?: { end?: unknown } }).time?.end;
+                const reasoningStatus = active && typeof end !== "number" ? "running" : "completed";
                 return (
-                  <ReasoningPartView
-                    key={part.id}
-                    part={part as Extract<Part, { type: "reasoning" }>}
-                  />
+                  <div key={part.id} className="flex min-w-0 items-start gap-2">
+                    <span className="mt-1 shrink-0">
+                      <ToolStatusIcon status={reasoningStatus} />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <ReasoningPartView part={part as Extract<Part, { type: "reasoning" }>} />
+                    </div>
+                  </div>
                 );
+              }
               case "tool":
                 return (
-                  <ToolPartView key={part.id} part={part as Extract<Part, { type: "tool" }>} />
+                  <div key={part.id} className="flex min-w-0 items-start gap-2">
+                    <span className="mt-1 shrink-0">
+                      <ToolStatusIcon status={part.state.status} />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <ToolPartView part={part as Extract<Part, { type: "tool" }>} />
+                    </div>
+                  </div>
                 );
               case "step-start":
-                return <StepPartView key={part.id} />;
+                // The timeline already spaces its rows; an extra spacer would leave a gap.
+                return null;
               case "step-finish":
                 // Token and cost badges were removed; the step needs no visible row.
                 return null;
@@ -1773,30 +1897,8 @@ const UserPartsView = memo(
     // sized for a single unwrapped line of every image at once — that made the
     // card far wider than its content and left a large empty area under the
     // last row of wrapped thumbnails.
-    const routingNote = routingNoteFor(sessionID, textParts.map((part) => part.text).join("\n"));
     return (
       <div className="select-text text-[13px] leading-relaxed">
-        {routingNote ? (
-          <div
-            className="mb-1.5 flex items-center gap-1.5 text-[10px] font-medium opacity-80"
-            title={routingNote.reason}
-          >
-            <svg
-              width="11"
-              height="11"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
-              <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" />
-            </svg>
-            {routingNote.label}
-          </div>
-        ) : null}
         {fileParts.length > 0 && (
           <div className="mb-1.5 flex max-w-[354px] flex-wrap gap-1.5">
             {fileParts.map((p, i) => (
@@ -1972,6 +2074,19 @@ function CheckpointStatusBadge({ captured }: { captured: Checkpoint }) {
 
 // ── Message bubble ─────────────────────────────────────────────────────
 
+function ContextMenuItem({ onSelect, children }: { onSelect: () => void; children: ReactNode }) {
+  return (
+    <button
+      type="button"
+      role="menuitem"
+      onClick={onSelect}
+      className="flex w-full items-center rounded-md px-2.5 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent focus-visible:bg-accent focus-visible:outline-none"
+    >
+      {children}
+    </button>
+  );
+}
+
 const MessageBubble = memo(function MessageBubble({
   messageId,
   turnMessageId,
@@ -1990,6 +2105,12 @@ const MessageBubble = memo(function MessageBubble({
 }) {
   const msg = useMessage(messageId);
   const [copied, setCopied] = useState(false);
+  const bubbleRef = useRef<HTMLDivElement>(null);
+  const [menu, setMenu] = useState<{
+    x: number;
+    y: number;
+    selection: string;
+  } | null>(null);
   const { activeSessionId } = useActiveSession();
   const sessionStatus = useSessionStatus(activeSessionId);
   const isBusy = isSessionWorking(sessionStatus);
@@ -2000,6 +2121,26 @@ const MessageBubble = memo(function MessageBubble({
   const turnRestored = checkpoint.restoredMessageId === turnMessageId;
   const showCheckpointBadge = turn?.changed === true;
   const showRestoreButton = showRestore && turn !== null && (turn.changed || turnRestored);
+
+  // The menu follows the pointer, and an open menu closes on any outside click,
+  // Escape, scroll, or window blur.
+  useEffect(() => {
+    if (!menu) return;
+    const close = () => setMenu(null);
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setMenu(null);
+    };
+    window.addEventListener("pointerdown", close);
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("blur", close);
+    return () => {
+      window.removeEventListener("pointerdown", close);
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("blur", close);
+    };
+  }, [menu]);
 
   const handleCopy = useCallback(() => {
     if (!msg) return;
@@ -2016,7 +2157,41 @@ const MessageBubble = memo(function MessageBubble({
 
   if (!msg) return null;
 
+  const messageText = msg.parts
+    .filter((part) => part.type === "text")
+    .map((part) => part.text)
+    .join("\n\n")
+    .trim();
+  const codeMatches = [...messageText.matchAll(/```[^\n]*\n([\s\S]*?)```/g)];
+  const lastCode = codeMatches.length > 0 ? codeMatches[codeMatches.length - 1][1].trim() : "";
+
+  async function copyText(text: string) {
+    if (!text) return;
+    setMenu(null);
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      toast.error("Couldn't copy");
+    }
+  }
+
   const isUser = msg.info.role === "user";
+  // The mark reflects what the AI actually did: its Blender and Studio tool calls.
+  const routingMark = routingMarkFor(
+    msg.parts.flatMap((part) => (part.type === "tool" ? [part.tool] : [])),
+  );
+  // Empty text, reasoning and step-only assistant messages must not leave an empty card.
+  const hasVisibleContent =
+    isUser ||
+    msg.parts.some(
+      (part) =>
+        (part.type === "text" && part.text.trim().length > 0) ||
+        (part.type === "reasoning" && part.text.trim().length > 0) ||
+        part.type === "tool" ||
+        part.type === "file",
+    ) ||
+    ("error" in msg.info && Boolean(msg.info.error));
+  if (!hasVisibleContent && !(isLastIndex && isBusy)) return null;
   const hasTextContent = msg.parts.some((p) => p.type === "text");
   const hasFinalText = msg.parts.some((p) => p.type === "text" && p.text.trim().length > 0);
   const hasCompleted = Boolean((msg.info as { time?: { completed?: unknown } }).time?.completed);
@@ -2048,14 +2223,56 @@ const MessageBubble = memo(function MessageBubble({
   const shouldShowCopyButton = hasTextContent && !hasOnlyThinkingParts && !isUser;
 
   return (
-    <div className={`animate-fade-in-up flex ${isUser ? "justify-end" : "justify-start"}`}>
+    <div
+      ref={bubbleRef}
+      onContextMenu={(event) => {
+        if (!messageText) return;
+        event.preventDefault();
+        const selection = window.getSelection();
+        const selectedText =
+          selection && !selection.isCollapsed && bubbleRef.current?.contains(selection.anchorNode)
+            ? selection.toString().trim()
+            : "";
+        setMenu({
+          x: Math.max(8, Math.min(event.clientX, window.innerWidth - 200)),
+          y: Math.max(8, Math.min(event.clientY, window.innerHeight - 160)),
+          selection: selectedText,
+        });
+      }}
+      className={`animate-fade-in-up flex ${isUser ? "justify-end" : "justify-start"}`}
+    >
       <div
-        className={`max-w-[85%] ${isUser ? "rounded-2xl rounded-br-md bg-foreground px-3.5 py-2 text-background" : "w-full"}`}
+        className={
+          isUser
+            ? "max-w-[85%] rounded-2xl rounded-br-md bg-foreground px-4 py-2.5 text-background shadow-sm"
+            : "w-full rounded-2xl border border-border/50 bg-card px-4 py-3"
+        }
       >
         {isUser ? (
           <UserPartsView parts={msg.parts} sessionID={msg.info.sessionID} messageID={msg.info.id} />
         ) : (
           <div className="space-y-2">
+            {routingMark && (
+              <div
+                className="flex items-center gap-1.5 text-[10px] font-medium text-muted-foreground"
+                title={routingMark.title}
+              >
+                <svg
+                  width="11"
+                  height="11"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" />
+                </svg>
+                {routingMark.label}
+              </div>
+            )}
             {isLastIndex &&
               !aborted &&
               isSessionWorking(sessionStatus) &&
@@ -2148,21 +2365,91 @@ const MessageBubble = memo(function MessageBubble({
           </div>
         )}
       </div>
+      {menu &&
+        createPortal(
+          <div
+            role="menu"
+            className="animate-picker-in fixed z-[200] w-48 rounded-lg border bg-popover p-1 text-popover-foreground shadow-xl"
+            style={{ left: menu.x, top: menu.y }}
+            onPointerDown={(event) => event.stopPropagation()}
+          >
+            {menu.selection && (
+              <ContextMenuItem onSelect={() => void copyText(menu.selection)}>
+                Copy selection
+              </ContextMenuItem>
+            )}
+            <ContextMenuItem onSelect={() => void copyText(messageText)}>
+              Copy message
+            </ContextMenuItem>
+            {lastCode && (
+              <ContextMenuItem onSelect={() => void copyText(lastCode)}>Copy code</ContextMenuItem>
+            )}
+          </div>,
+          document.body,
+        )}
     </div>
   );
 });
 
 // ── Main component ─────────────────────────────────────────────────────
 
-const BusyThinkingIndicator = memo(function BusyThinkingIndicator({
+const AgentActivityBar = memo(function AgentActivityBar({
   status,
   lastMessageRole,
+  lastMessageId,
+  turnStartMessageId,
 }: {
   status: SessionStatus | undefined;
   lastMessageRole: "user" | "assistant" | null;
+  lastMessageId: string | null;
+  /** The user message that began the turn, which fixes the timer's start. */
+  turnStartMessageId: string | null;
 }) {
-  if (!isSessionWorking(status) || lastMessageRole !== "user") return null;
-  return <BloxMindThinking />;
+  const working = isSessionWorking(status);
+  const msg = useMessage(lastMessageId ?? "");
+  const turnStart = useMessage(turnStartMessageId ?? "");
+  const toolParts = (msg?.parts ?? []).filter((p): p is ToolPart => p.type === "tool");
+  const running = [...toolParts].reverse().find((p) => p.state.status === "running");
+  // Count the whole task from the user's prompt, not from one tool step or the
+  // assistant message that appeared later.
+  const startedAt = turnStart?.info.time.created ?? msg?.info.time.created ?? null;
+  const elapsed = useElapsed(working ? startedAt : null, working);
+
+  if (!working) return null;
+
+  const summary = running ? activitySummary(running) : null;
+  const hasText = msg?.parts.some((p) => p.type === "text" && p.text.trim().length > 0) ?? false;
+  // The last message's text is the user's prompt before the reply starts, so only the
+  // assistant's own text means it is writing.
+  const label = summary
+    ? summary.action
+    : lastMessageRole !== "assistant"
+      ? "Thinking..."
+      : hasText
+        ? "Writing the reply..."
+        : "Thinking about the next step...";
+
+  return (
+    <div className="glass-panel animate-fade-in flex items-center gap-2.5 rounded-xl px-3 py-2">
+      <BloxMindFace />
+      <div className="min-w-0 flex-1">
+        <div className="flex min-w-0 items-baseline gap-1.5 text-[12px]">
+          <span className="shrink-0 font-medium text-foreground">{label}</span>
+          {summary?.detail && (
+            <span className="min-w-0 truncate text-muted-foreground">· {summary.detail}</span>
+          )}
+          {elapsed !== null && (
+            <span className="ml-auto shrink-0 tabular-nums text-[10px] text-muted-foreground/60">
+              {elapsed}s
+            </span>
+          )}
+        </div>
+        <div className="mt-1.5 h-0.5 w-full overflow-hidden rounded-full bg-foreground/10">
+          <div className="h-full w-1/3 animate-activity-slide rounded-full bg-foreground/35" />
+        </div>
+      </div>
+    </div>
+  );
 });
 
 function ChatMessages() {
@@ -2422,6 +2709,12 @@ function ChatMessages() {
     return starts;
   }, [messageIds, rolesByIndex]);
 
+  // The user message that began the current turn stays the timer's anchor,
+  // so it does not jump when the assistant message appears.
+  const lastMessageIndex = messageIds.length - 1;
+  const turnStartMessageId =
+    lastMessageIndex >= 0 ? (turnStartByIndex[lastMessageIndex] ?? null) : null;
+
   // The scroll feed is the message list with the todo panel inserted after
   // the anchored task turn — the newest turn that wrote the todos. Anchoring
   // it in the feed (instead of pinning it below the list) keeps it with its
@@ -2580,12 +2873,15 @@ function ChatMessages() {
   if (messageIds.length === 0 && !isBusy && !sessionError) {
     return (
       <LightboxProvider>
-        <div className="flex flex-1 flex-col items-center justify-center px-6">
+        <div className="chat-canvas flex flex-1 flex-col items-center justify-center px-6">
           <div className="animate-fade-in-up text-center">
-            <h2 className="font-serif text-2xl italic text-foreground">
+            <div className="mx-auto mb-5 flex h-14 w-14 items-center justify-center rounded-2xl border border-border/70 bg-card shadow-sm">
+              <BloxMindLogo size={30} />
+            </div>
+            <h2 className="font-serif text-3xl italic text-foreground">
               What would you like to build?
             </h2>
-            <p className="mt-2 text-xs text-muted-foreground">
+            <p className="mt-2 max-w-sm text-[13px] leading-relaxed text-muted-foreground">
               Ask me to create scripts, design game mechanics, or modify your Roblox Studio project.
             </p>
           </div>
@@ -2602,7 +2898,7 @@ function ChatMessages() {
         ref={containerRef}
         data-chat-scroll
         onScroll={handleScroll}
-        className="app-scrollbar flex-1 overflow-y-auto [overflow-anchor:none]"
+        className="app-scrollbar chat-canvas flex-1 overflow-y-auto [overflow-anchor:none]"
       >
         <div ref={contentRef} className="mx-auto max-w-2xl px-4 py-4">
           <div
@@ -2726,7 +3022,12 @@ function ChatMessages() {
                 onAlwaysThisSession={handleAlwaysThisSession}
               />
             )}
-            <BusyThinkingIndicator status={sessionStatus} lastMessageRole={lastMessageRole} />
+            <AgentActivityBar
+              status={sessionStatus}
+              lastMessageRole={lastMessageRole}
+              lastMessageId={messageIds[messageIds.length - 1] ?? null}
+              turnStartMessageId={turnStartMessageId}
+            />
             {sessionError && !lastMessageHasError && <ModelErrorCard error={sessionError} />}
           </div>
           <div ref={bottomRef} />

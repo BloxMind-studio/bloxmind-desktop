@@ -2,6 +2,7 @@ import { Boxes, Combine, FolderTree, Play } from "lucide-react";
 import posthog from "posthog-js/dist/module.full.no-external.js";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
+import { BloxMindLogo } from "@/components/BloxMindLogo";
 import ChatInput from "@/components/ChatInput";
 import ChatMessages from "@/components/ChatMessages";
 import ChatSidebar from "@/components/ChatSidebar";
@@ -436,15 +437,18 @@ function Chat() {
         ) : !activeSessionId ? (
           <div className="flex flex-1 flex-col items-center justify-center px-6">
             <div className="animate-fade-in-up text-center">
-              <h2 className="font-serif text-2xl italic text-foreground">
+              <div className="mx-auto mb-5 flex h-14 w-14 items-center justify-center rounded-2xl border border-border/70 bg-card shadow-sm">
+                <BloxMindLogo size={30} />
+              </div>
+              <h2 className="font-serif text-3xl italic text-foreground">
                 What would you like to build?
               </h2>
-              <p className="mt-2 max-w-md text-xs text-muted-foreground">
+              <p className="mt-2 max-w-sm text-[13px] leading-relaxed text-muted-foreground">
                 Create a new session or pick one from the sidebar to continue where you left off.
               </p>
               <button
                 onClick={() => createSession.mutate()}
-                className="mt-5 inline-flex h-9 items-center gap-2 rounded-lg bg-foreground px-5 text-sm font-medium text-background transition-opacity hover:opacity-90"
+                className="mt-6 inline-flex h-10 items-center gap-2 rounded-xl bg-foreground px-5 text-sm font-medium text-background shadow-sm transition-opacity hover:opacity-90"
               >
                 <svg
                   width="13"
@@ -465,14 +469,17 @@ function Chat() {
           </div>
         ) : (
           <>
-            <div className="grid h-10 shrink-0 grid-cols-[minmax(6rem,2fr)_minmax(0,3fr)] items-center border-b px-3">
+            <div className="relative z-10 grid h-12 shrink-0 grid-cols-[minmax(6rem,2fr)_minmax(0,3fr)] items-center border-b border-border/60 bg-card px-4">
               <div className="flex min-w-0 items-center gap-2">
-                <h3 className="min-w-0 flex-1 truncate text-xs font-semibold">
+                <h3 className="min-w-0 flex-1 truncate text-[13px] font-medium text-foreground">
                   {activeSessionTitle || "Untitled"}
                 </h3>
                 {isBusy && (
-                  <span className="flex max-w-[42%] shrink items-center gap-1 text-[10px] text-amber-600 dark:text-amber-400">
-                    <span className="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-amber-400" />
+                  <span className="flex max-w-[42%] shrink items-center gap-1.5 rounded-full border border-amber-400/30 bg-amber-400/10 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
+                    <span className="relative flex h-1.5 w-1.5">
+                      <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-amber-400 opacity-60" />
+                      <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-amber-400" />
+                    </span>
                     <span className="truncate">
                       {sessionStatus?.type === "retry" ? "Waiting to retry" : "Working"}
                     </span>

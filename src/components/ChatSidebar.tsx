@@ -219,7 +219,7 @@ const ChatSidebar = memo(function ChatSidebar({
 
   return (
     <div
-      className={`flex shrink-0 flex-col border-r bg-card transition-[width] duration-200 ease-out ${
+      className={`flex shrink-0 flex-col border-r border-border/70 bg-card transition-[width] duration-200 ease-out ${
         collapsed ? "w-10" : "w-56"
       }`}
     >
@@ -286,14 +286,14 @@ const ChatSidebar = memo(function ChatSidebar({
         </div>
       ) : (
         <>
-          <div className="flex h-10 items-center justify-between border-b px-3">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+          <div className="flex h-10 items-center justify-between border-b border-border/60 px-3">
+            <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
               Sessions
             </span>
             <div className="flex items-center gap-0.5">
               <button
                 onClick={handleCreate}
-                className="flex h-6 w-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                className="flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                 title="New session"
               >
                 <svg
@@ -312,7 +312,7 @@ const ChatSidebar = memo(function ChatSidebar({
               </button>
               <button
                 onClick={onToggle}
-                className="flex h-6 w-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                className="flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                 title="Collapse sidebar"
               >
                 <svg
@@ -331,9 +331,9 @@ const ChatSidebar = memo(function ChatSidebar({
             </div>
           </div>
 
-          <div className="app-scrollbar flex-1 overflow-y-auto overflow-x-hidden py-1">
+          <div className="app-scrollbar flex-1 overflow-y-auto overflow-x-hidden py-1.5">
             {activeSessions.length === 0 && snoozedSessions.length === 0 && (
-              <div className="animate-fade-in px-3 py-6 text-center text-xs text-muted-foreground">
+              <div className="animate-fade-in px-4 py-8 text-center text-[11px] leading-relaxed text-muted-foreground">
                 No sessions yet.
                 <br />
                 Start a new one to begin.
@@ -356,12 +356,15 @@ const ChatSidebar = memo(function ChatSidebar({
                 >
                   <div
                     onContextMenu={(event) => openContextMenu(event, session)}
-                    className={`group relative mx-1 rounded-md transition-colors duration-150 ${
+                    className={`group relative mx-2 mb-1 rounded-lg transition-all duration-150 ${
                       isActive
-                        ? "bg-accent text-foreground"
+                        ? "bg-accent text-foreground shadow-sm ring-1 ring-border/60"
                         : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
                     }`}
                   >
+                    {isActive && (
+                      <span className="absolute inset-y-2 left-0 w-0.5 rounded-full bg-foreground/70" />
+                    )}
                     {isEditing ? (
                       <div className="flex items-start gap-2 px-2 py-1.5">
                         <div
@@ -388,7 +391,7 @@ const ChatSidebar = memo(function ChatSidebar({
                       <button
                         type="button"
                         aria-current={isActive ? "page" : undefined}
-                        className="flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left"
+                        className="flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left"
                         onClick={() => handleSelect(session.id)}
                       >
                         <div
@@ -546,10 +549,10 @@ const ChatSidebar = memo(function ChatSidebar({
             </div>
           )}
 
-          <div className="shrink-0 border-t px-3 py-2 space-y-1">
+          <div className="shrink-0 space-y-1 border-t border-border/60 px-3 py-2">
             <button
               onClick={onOpenSettings}
-              className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+              className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
             >
               <svg
                 width="13"

@@ -1,36 +1,26 @@
-import { beforeEach, describe, expect, it } from "vitest";
-import { rememberRoutingNote, routingLabel, routingNoteFor } from "../lib/routingNotes";
-import { route3DRequest } from "../lib/toolRouting";
+import { describe, expect, it } from "vitest";
+import { routingMarkFor } from "../lib/routingNotes";
 
-beforeEach(() => {
-  localStorage.clear();
-});
+describe("routing marks", () => {
+  it("marks Blender-only work without claiming a Roblox export", () => {
+    const mark = routingMarkFor(["blender_execute_blender_code", "read"]);
 
-describe("routing notes", () => {
-  it("labels Blender-routed tasks and leaves Studio-only tasks noteless", () => {
-    const city = route3DRequest("Create a detailed open-world city");
-    const both = route3DRequest("Create a detailed city with working traffic lights and doors");
-    const scripting = route3DRequest("Create a Roblox currency and player-data system");
-
-    expect(routingLabel(city)).toContain("Blender modeling");
-    expect(routingLabel(both)).toContain("Studio gameplay");
-    expect(routingLabel(scripting)).toBeNull();
+    expect(mark?.label).toBe("Blender modeling");
+    expect(mark?.title).toContain("Blender");
   });
 
-  it("matches a note by the stripped text the engine returns", () => {
-    const raw = "# City\n\nBuild a detailed open-world city";
-    rememberRoutingNote("s1", raw, route3DRequest(raw));
-
-    const note = routingNoteFor("s1", "City\n\nBuild a detailed open-world city");
-    expect(note?.label).toContain("Blender modeling");
-    expect(note?.reason).toContain("Blender");
+  it("marks Studio-only work", () => {
+    expect(routingMarkFor(["roblox-studio_execute_luau"])?.label).toBe("Roblox Studio");
   });
 
-  it("keeps notes separate per session and ignores unknown text", () => {
-    rememberRoutingNote("s1", "Build a detailed castle", route3DRequest("Build a detailed castle"));
+  it("marks work that used both environments", () => {
+    const mark = routingMarkFor(["blender_execute_blender_code", "roblox-studio_execute_luau"]);
 
-    expect(routingNoteFor("s2", "Build a detailed castle")).toBeNull();
-    expect(routingNoteFor("s1", "Something else entirely")).toBeNull();
-    expect(routingNoteFor(null, "Build a detailed castle")).toBeNull();
+    expect(mark?.label).toBe("Blender → Roblox Studio");
+  });
+
+  it("shows no mark when the AI used no Blender or Studio tools", () => {
+    expect(routingMarkFor(["read", "edit", "bash"])).toBeNull();
+    expect(routingMarkFor([])).toBeNull();
   });
 });

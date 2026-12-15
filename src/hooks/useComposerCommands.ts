@@ -149,7 +149,6 @@ export function useComposerCommands(actions: {
         const { data } = await client.session.exportData({ sessionID }, options);
         const filename = `${(data?.info.title || sessionID).toLowerCase().replace(/[^a-z0-9_-]+/g, "-")}.json`;
         saveJson(filename, data);
-        toast.success("Chat exported", { description: filename });
         return;
       }
     }

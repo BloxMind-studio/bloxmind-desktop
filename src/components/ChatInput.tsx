@@ -1,4 +1,3 @@
-import { useQueryClient } from "@tanstack/react-query";
 import posthog from "posthog-js/dist/module.full.no-external.js";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -21,12 +20,9 @@ import { modelAcceptsImages } from "@/lib/imageSupport";
 import { findModelInfo, formatTokens, modelSpecs, reasoningLabel } from "@/lib/modelSpecs";
 import { resolveVariantForModel } from "@/lib/modelVariant";
 import { needsStudio } from "@/lib/promptSuggestions";
-import { qk } from "@/lib/queryKeys";
-import { rememberRoutingNote } from "@/lib/routingNotes";
 import { playMessageSent } from "@/lib/soundEffects";
 import { splitModelKey } from "@/lib/splitModelKey";
 import { recordPromptSent } from "@/lib/starCallout";
-import { route3DRequest } from "@/lib/toolRouting";
 import { buildVerificationPrompt, VERIFICATION_OPTIONS } from "@/lib/verification";
 import { useActiveSession } from "@/providers/ActiveSessionProvider";
 import { useExplorerReference } from "@/providers/ExplorerReferenceProvider";
@@ -34,7 +30,6 @@ import { usePreferences } from "@/providers/PreferencesProvider";
 import { useProjectIndexContext } from "@/providers/ProjectIndexProvider";
 import { useStudioTargetOptional } from "@/providers/StudioTargetProvider";
 import type { ModelInfo } from "@/types";
-import type { BlenderToolsState } from "@/types/desktop";
 
 // ── Image attachment helpers ────────────────────────────────────────────
 
@@ -299,7 +294,6 @@ function ChatInput({
     setSelectedVariant,
     setVerificationLevel,
   } = usePreferences();
-  const queryClient = useQueryClient();
   const studioTarget = useStudioTargetOptional();
   const studioTargetReference = studioTarget?.promptReference ?? null;
   const sendBlock = studioTarget?.sendBlock ?? null;
@@ -744,15 +738,6 @@ function ChatInput({
     setAttachments([]);
     promptEditorRef.current?.clear();
     writeDraft(activeSessionId, "");
-    // Record the routing decision for Blender-first tasks so the chat can show it on the bubble.
-    const blenderState = queryClient.getQueryData<BlenderToolsState>(qk.blenderTools);
-    rememberRoutingNote(
-      activeSessionId ?? "",
-      trimmed,
-      route3DRequest(trimmed, {
-        blenderAvailable: blenderState ? blenderState.state === "ready" : true,
-      }),
-    );
     if (needsStudio(trimmed)) studioTarget?.noteRouted?.();
     playMessageSent();
     void recordPromptSent(
@@ -822,8 +807,8 @@ function ChatInput({
   }
 
   return (
-    <div className="shrink-0 border-t bg-card px-4 py-3">
-      <div className="relative mb-2 flex items-center gap-1">
+    <div className="shrink-0 border-t border-border/60 bg-card px-4 pb-4 pt-2.5">
+      <div className="relative mx-auto mb-2 flex max-w-2xl flex-wrap items-center gap-1 gap-y-1.5">
         {goal ? (
           <GoalPill
             goal={goal}
@@ -1147,7 +1132,7 @@ function ChatInput({
         onDragOver={onDragOver}
         onDragLeave={onDragLeave}
         onDrop={onDrop}
-        className={`rounded-xl border bg-background transition-shadow focus-within:ring-2 ring-ring/20 ${isDragging ? "ring-2 ring-blue-400 border-blue-300 bg-blue-50/30" : ""}`}
+        className={`mx-auto max-w-2xl rounded-2xl border border-border/70 bg-background shadow-sm transition-shadow focus-within:border-ring/40 focus-within:ring-2 focus-within:ring-ring/20 ${isDragging ? "ring-2 ring-blue-400 border-blue-300 bg-blue-50/30" : ""}`}
       >
         {attachments.length > 0 && (
           <div className="app-scrollbar flex gap-2 overflow-x-auto px-3 pt-2 pb-1">

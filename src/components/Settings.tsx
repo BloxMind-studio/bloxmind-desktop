@@ -497,11 +497,11 @@ function ProvidersTab() {
     try {
       await disconnectMutation.mutateAsync(provider.id);
       forgetCheck(provider.id);
-      toast.success(
-        hasZenKey(provider)
-          ? "OpenCode Zen key removed. The free models are still available."
-          : "Provider disconnected",
-      );
+      // The provider row disappears by itself; only the Zen key removal needs words,
+      // because the free models stay available.
+      if (hasZenKey(provider)) {
+        toast.success("OpenCode Zen key removed. The free models are still available.");
+      }
     } catch {
       toast.error("Failed to disconnect");
     } finally {
@@ -708,22 +708,25 @@ function ProvidersTab() {
                       onOpenChange={(open) => setCheckPickerFor(open ? provider.id : null)}
                       onCheck={(model) => runCheck(provider, model)}
                     />
-                    {/* The free models can't be disconnected, and BloxMind can't
-                        remove a Zen key it didn't store. A key taken from the
-                        environment isn't stored here either, so it is labelled
-                        instead of offering a no-op. */}
+                    {/* The free models stay with BloxMind. BloxMind can't remove a
+                        Zen key it didn't store, or a key taken from the environment. */}
                     {canDisconnect(provider) ? (
                       <button
                         onClick={() => handleDisconnect(provider)}
                         disabled={disconnecting === provider.id}
-                        className="shrink-0 whitespace-nowrap text-[11px] text-muted-foreground transition-colors hover:text-red-600 disabled:opacity-50"
+                        title="Remove this provider"
+                        className="shrink-0 whitespace-nowrap rounded-md border border-border px-2 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:border-red-300 hover:bg-red-50 hover:text-red-700 disabled:opacity-50 dark:hover:border-red-900 dark:hover:bg-red-950/40 dark:hover:text-red-400"
                       >
                         {disconnecting === provider.id
-                          ? "..."
+                          ? "Removing..."
                           : hasZenKey(provider)
                             ? "Remove key"
-                            : "Disconnect"}
+                            : "Remove"}
                       </button>
+                    ) : isFreeZen(provider) ? (
+                      <span className="shrink-0 whitespace-nowrap text-[11px] text-muted-foreground/70">
+                        Included
+                      </span>
                     ) : unremovableSourceLabel(provider) ? (
                       <span className="shrink-0 whitespace-nowrap text-[11px] text-muted-foreground/70">
                         {unremovableSourceLabel(provider)}
