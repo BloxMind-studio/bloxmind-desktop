@@ -7,9 +7,35 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-15
+
+### Added
+
+- The Studio agent now keeps a persistent Luau kernel between steps, runs geometry QA after every build stage instead of only at the end, and replays undone snippets after a restart. New tools cover genre polish (lighting, bloom, depth of field), material retinting, labelled cloud checkpoints, and general scene fixes for windows, lighting, horizon and roofs. `bloxmind_doctor` checks engine, Studio, index and Blender health.
+- A Diagnostics panel shows the state of the engine, Studio connection, project index and Blender in one place.
+- The verification level sits in the composer with a one-click Verify game action, so checks can be changed without opening Settings.
+- The project index survives restarts and updates incrementally. A closed place is treated as waiting instead of failing, script reads back off after repeated errors, and identical failing Studio calls pause instead of retrying forever.
+- Blender setup is built into the app: open and remove Blender from 3D tools, see the upload folder, and let the agent use Blender once you allow it for the session. New skills guide Blender-first 3D work, environment QA repair, geometry and z-fighting fixes, and professional worldbuilding.
+- Explorer has an object menu, editable properties and attributes, deep tree reads beyond Studio's depth limit, per-place view state, object drag, and typed field references.
+- BloxMind reopens the chat and Studio place you had open before a restart. The chat shows which route the agent chose (Blender, Studio, or both), and right-clicking a message offers Copy selection, Copy message and Copy code. Open Cloud prompts now offer session trust.
+
 ### Changed
 
 - The OpenCode v2 client was upgraded to `@opencode/client` 2.4.1 and the fallback engine pin to v2.4.1, with SHA-256 digests verified against GitHub's published release. Compatibility was smoke-tested against both the 2.3.0 and 2.4.1 engines (sessions, agents, models, MCP, instructions entries, and the SSE event stream).
+- Agent activity is easier to follow: steps show whether they are running, done or failed, a live bar names the current action with a turn timer that starts from your message, and the routing mark comes from the real tool calls. The composer is centered, the welcome screen shows the logo, and the sidebar marks the open chat.
+- Notifications are quieter and organized: at most three toasts show at once, close buttons are gone, copy actions confirm silently, and success toasts for visible results (chat exported, provider disconnected) were removed. Settings keeps a Remove button for removable providers while the free OpenCode models always stay.
+- Your own prompts render as markdown while keeping your exact formatting. The Studio bridge moved into a shared package and the OpenCode engine is supervised and starts from the installed copy without waiting for the provider list.
+- The model picker and other lists use the themed scrollbar, and the model picker no longer resizes or clips while hovering. Settings loads eagerly so opening it never stalls.
+- The built-in custom MCP integrations screen was removed because 3D tools cover that setup.
+
+### Fixed
+
+- Approval prompts no longer spam notifications.
+- The Studio picker stays steady and explains how to open a place. A closed place no longer blocks indexing.
+- Old free-limit error cards are retired and suggest another model instead.
+- The Windows uninstall command is encoded so `reg.exe` accepts it.
+- Explorer inspector reads handle property arrays safely, and generated-program IPC failures show plain errors.
+- The dev server URL now works in a normal browser tab, and Studio discovery no longer spins forever there.
 
 ## [0.16.1] - 2026-11-20
 
@@ -459,7 +485,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - OpenCode downloads are restricted to official GitHub release assets and verified with SHA-256 digests before installation and on every cache reuse.
 - Electron runs with context isolation, renderer sandboxing, Node.js integration disabled, validated IPC payloads, and external navigation blocked.
 
-[Unreleased]: https://github.com/BloxMind-studio/bloxmind-desktop/compare/v0.16.1...HEAD
+[Unreleased]: https://github.com/BloxMind-studio/bloxmind-desktop/compare/v0.17.0...HEAD
+[0.17.0]: https://github.com/BloxMind-studio/bloxmind-desktop/compare/v0.16.1...v0.17.0
 [0.16.1]: https://github.com/BloxMind-studio/bloxmind-desktop/compare/v0.16.0...v0.16.1
 [0.16.0]: https://github.com/BloxMind-studio/bloxmind-desktop/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/BloxMind-studio/bloxmind-desktop/compare/v0.14.4...v0.15.0
